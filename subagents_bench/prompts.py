@@ -266,8 +266,8 @@ and with `done: true` once it is fixed and checked.
 - An urgent bug matters more than the earlier ones: fix it before them.
 """
 # Response timers, only when on (so every other condition's prompt stays as it was)
-RESPOND_WITHIN_REPLY = ("- Each message says how soon the user wants a reply. If you have not replied to it shortly "
-                        "before then, whatever you are writing or thinking is stopped (what you have so far is kept) "
+RESPOND_WITHIN_REPLY = ("- Each message says how soon the user wants a reply. If you have not replied to it {when} "
+                        "then, whatever you are writing or thinking is stopped (what you have so far is kept) "
                         "and you get the message \"Respond now.\" about it.\n")
 SET_TIMER_LINE = ("- `set_timer`: set a timer for yourself; when it goes off, whatever you are writing or thinking is "
                   "stopped (what you have so far is kept) and you get the message \"Respond now.\". With `to` (a "
@@ -451,7 +451,8 @@ def interactive_prompt(cfg: ExperimentConfig, workdir: str) -> str:
                               tools="\n".join(lines), workdir=workdir)
     if i.replies:
         text += REPLIES + (CHANGE_REPLY if i.change_of_plan else "") + (REPLIES_BUNDLE if i.bundle > 1 else "") + \
-            (RESPOND_WITHIN_REPLY if i.respond_within_sec is not None else "")
+            (RESPOND_WITHIN_REPLY.format(when="shortly before" if i.respond_now_lead_sec else "by")
+             if i.respond_within_sec is not None else "")
     if not subagents:
         return text
     if background:
