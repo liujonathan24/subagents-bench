@@ -730,6 +730,16 @@ configuration (6 jobs, 36 sessions). `swe_interactive_timer_smoke.yaml` is a
 4-minute smoke on click. Timers are recorded in `agent/timers.jsonl`, and
 interrupted calls carry `interrupt_cause` (docs/DATA.md).
 
+`configs/sweeps/swe_interactive_deadline.yaml` crosses a 15 s requested reply
+time with the clock in the reasoning (below) on manager_owner (6 jobs, 30
+sessions, a Prime model with a `chat_format`); "Respond now." comes only once
+the 15 s are over. The analysis writes `timers.csv` (what each
+timer did) and `deadlines.csv` (the share of messages answered within 10, 15,
+30, 60 and 120 s, for every condition with replies, so a timer condition can be read
+against its twin). `python -m subagents_bench.analysis.time_sense` measures
+whether the orchestrator's reasoning uses the time, and how far off its "N
+minutes left" are.
+
 **On a local model.** `provider: vllm` points the bench at an OpenAI-compatible
 `vllm serve`. Nothing in vLLM needs patching: closing the stream makes vLLM
 abort the request. The server is the model config's `base_url`, else

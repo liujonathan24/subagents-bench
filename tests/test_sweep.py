@@ -1312,3 +1312,29 @@ def test_event_clock_sweep_matches_the_interval_l2():
     assert all(smoke.configs[k].to_dict() == {**ev.configs[k].to_dict(), "name": k} for k in smoke.configs)
     own = sweep.load_spec(REPO / "configs/sweeps/swe_interactive_cot_events.yaml")  # its own models: chat only
     assert len([p for p in sweep.check_interactive(own) if "cot_clock_mode events" in p]) == 12
+
+
+def test_deadline_sweep_loads():
+    """swe_interactive_deadline: the no-deadline control is final_levels' condition; the user-timer condition is
+    swe_interactive_timer's with a 15 s deadline and no lead; each clock condition is that one but for its clock."""
+    m = REPO / "configs/prime/models/deepseek-v4.1-flash-1017.yaml"
+    spec = sweep.load_spec(REPO / "configs/sweeps/swe_interactive_deadline.yaml", model=m)
+    fl = sweep.load_spec(REPO / "configs/sweeps/final_levels.yaml", model=m)
+    timer = sweep.load_spec(REPO / "configs/sweeps/swe_interactive_timer.yaml", model=m)
+    assert len(spec.configs) == 6 and len(spec.tasks) == 5 and spec.rounds == 1
+    assert spec.configs["manager_owner_questions"].to_dict() == fl.configs["manager_owner_questions"].to_dict()
+    assert spec.configs["manager_owner_self_timer"].to_dict() == timer.configs["manager_owner_self_timer"].to_dict()
+    base = spec.configs["manager_owner_user_timer"].to_dict()
+    want = timer.configs["manager_owner_user_timer"].to_dict()
+    want["interactive"].update(respond_within_sec=15, respond_now_lead_sec=0)
+    assert base == want
+    for name, clock in (("cot_blank", ("blank", "interval", 5)), ("cot_session", ("session", "interval", 5)),
+                        ("cot_event_session", ("session", "events", 10))):
+        mine = spec.configs[f"manager_owner_user_timer_{name}"].to_dict()
+        i = mine["interactive"]
+        assert (i.pop("cot_clock"), i.pop("cot_clock_mode"), i.pop("cot_clock_every_sec")) == clock
+        want = json.loads(json.dumps(base))
+        for k in ("cot_clock", "cot_clock_mode", "cot_clock_every_sec"):
+            want["interactive"].pop(k)
+        mine.pop("name"), want.pop("name")
+        assert mine == want
