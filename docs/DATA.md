@@ -757,6 +757,39 @@ sessions stratified by task (2000 resamples).
 | `urgent_order`, `twin_order` | `urgency.csv`'s L2 rows' `order` and `twin_order`, weighted by their `n_order_pairs` |
 | `urgent_fixed_240`, `urgent_fixed_480`, `twin_fixed_240`, `twin_fixed_480` | the share of the timed urgent bugs fixed within 240 s and 480 s, and of their timed L2 twins (each once) |
 
+### `timers.csv`: one row per response timer of an interactive episode (`timers.jsonl`)
+
+| Columns | Meaning |
+|---|---|
+| keys, `valid` | the trial |
+| `timer_id`, `source`, `msg_id`, `outcome`, `delay_sec`, `kept_chars` | as in `timers.jsonl` |
+| `kind`, `about_message` | the message's kind (`bug`, `question`, `status`; empty for none), and whether the timer is about a message at all (`cancel_on` not empty) |
+| `fired`, `interrupted` | its time came (`t_fire` <= `t_end`); it stopped an orchestrator call |
+| `respond_sec` | delivered timers: from "Respond now." being delivered to the first reply to a message in its `cancel_on` at or after then; empty if it never came |
+
+### `deadlines.csv`: one row per (sweep, condition) with `interactive.replies`, timers or not (valid sessions)
+
+| Columns | Meaning |
+|---|---|
+| `sweep`, `condition`, `n_sessions`, `n_messages`, `n_bug`, `n_question`, `n_status` | the condition, its valid sessions and messages of each kind |
+| `replied_{10,15,30,60,120}s`, `{bug,question,status}_replied_{10,15,30,60,120}s` | the share of messages whose first reply the user saw (`user_reply_sec` for a bug, else `reply_sec`) came within that time of being sent; never answered counts as late |
+| `{user,self}_n_timers`, `_n_fired`, `_n_delivered`, `_n_interrupts`, `_respond_median_sec` | per timer source: `timers.csv` counts, and the median `respond_sec` of the delivered timers about a message (never answered counts as infinitely late; NaN when that is the median) |
+
+### `time_claims.csv`, `time_sense.csv` (`python -m subagents_bench.analysis.time_sense JOBS_DIR... --out DIR`)
+
+Whether the orchestrator's reasoning uses the time. `time_claims.csv` has one
+row per "N minutes left" in its reasoning: `claim_min`, `actual_min` (the
+session's time left when it was written, interpolated within the turn's
+reasoning) and `err_min` (claim less actual; negative: it thinks there is less
+time than there is). What "left" refers to is not parsed. `time_sense.csv` has
+one row per (sweep, condition): `n_sessions`, `n_turns`, `n_reasoned` (with
+reasoning of the model's own, the harness's lines removed), the shares of those
+that mention the time left or a deadline (`mentions_time_left`) and tokens per
+second (`mentions_speed`), `n_claims`, `claim_sessions`, `claim_abs_err_min`
+(the median over sessions of each session's median `|err_min|`) and
+`claims_within_1min`. Two batches whose sweeps have the same name pool here;
+give them in separate runs.
+
 ### `clock_contrasts.csv` (`python -m subagents_bench.analysis.clocks DIR --batch interval=SWEEP[,SWEEP] --batch event=SWEEP`)
 
 One row per batch (a set of sweeps run together), scope (each setting, and pooled), metric (`think_sec`, `think_net_sec`, `answer_think_sec`, `think_zero` per answered L2 question; `orch_latency_median_sec` per session) and term: each arm's mean (`kind` `mean`; arms `none` for `<setting>_questions`, `session`, `utc`, `blank`, a ratio of sums) and the contrasts (`kind` `contrast`: `session-blank`, `utc-blank`, `blank-none`, `session-none`, `utc-none`), plus the cross-batch rows (batch `event-interval`: each contrast in the event batch less the same contrast in the interval batch, and the `none` arms' difference, the drift). `estimate`, `lo`, `hi` (95% percentile bootstrap over sessions, resampled within batch, arm and setting by default; `--strata` adds task), `n_sessions`, `n_questions` (empty for the per-session metric).

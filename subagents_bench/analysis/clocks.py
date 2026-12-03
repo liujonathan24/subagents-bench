@@ -11,7 +11,7 @@ and lists its sweeps; only those count, each in one batch. A valid L2 session of
 setting, arm): arm ``session``, ``utc``, ``blank`` or ``labels`` (the event clock's lines without their times) for
 a clock condition of the batch's own harness
 (``levels.clock_of``), ``none`` for the no-clock ``<setting>_questions``; anything else (another level, the other
-harness's clock) is left out. Its question rows count when answered with a known ``think_sec`` (``requests.py``;
+harness's clock, a response-timer condition) is left out. Its question rows count when answered with a known ``think_sec`` (``requests.py``;
 NaN for records written before ``t_reasoning_end`` existed).
 
 **Metrics**, each a mean per question as a ratio of sums over sessions: ``think_sec`` (the main metric),
@@ -68,6 +68,8 @@ def arm_of(sweep: str, condition: str, batches: dict[str, tuple[str, ...]]) -> t
     if batch is None or setting_level(condition)[1] != "L2":
         return None
     base, harness, clock = clock_of(condition)
+    if base.endswith(" timer)"):  # under a response deadline: not an arm of the clock comparison
+        return None
     if harness is None:
         return batch, base, "none"
     return (batch, base, clock) if harness == batch else None

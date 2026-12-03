@@ -37,6 +37,10 @@ SUFFIX = {"L0": "baseline", "L1": "eta", "L2": "questions", "L3": "urgent"}
     ("background_hinted_eta_cot_session", ("background_hinted (session clock)", "L1")),
     ("manager_background_questions_cot_blank", ("manager_background (blank clock)", "L2")),
     ("manager_owner_eta_cot_wall", (None, None)),
+    ("background_hinted_user_timer", ("background_hinted (user timer)", "L2")),
+    ("manager_owner_self_timer", ("manager_owner (self timer)", "L2")),
+    ("background_hinted_user_timer_cot_event_session", ("background_hinted (user timer) (session event clock)", "L2")),
+    ("background_hinted_timer", (None, None)),
 ])
 def test_setting_level(condition, want):
     assert setting_level(condition) == want

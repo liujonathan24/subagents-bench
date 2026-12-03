@@ -22,6 +22,7 @@ from .interactivity import condition_table as interactivity_table
 from .interactivity import hint_rows, position_table
 from .levels import bug_rows, level_table, question_columns, urgency_rows
 from .requests import call_think_sec, request_rows, request_table
+from .timers import deadline_table, timer_rows
 from .latency import PARTS, critical_path
 from .load import Trial
 from .pricing import call_cost
@@ -192,7 +193,7 @@ def build_tables(trials: list[Trial], prices: dict) -> dict[str, pd.DataFrame]:
     ``levels.QUESTION_COLUMNS``."""
     eps = [episode_row(t, prices) for t in trials]
     recs: dict[str, list[dict]] = {"calls": [], "tools": [], "dispatches": [], "arbitrations": []}
-    timing: dict[str, list[dict]] = {"fixes": [], "estimates": [], "status_pairs": []}
+    timing: dict[str, list[dict]] = {"fixes": [], "estimates": [], "status_pairs": [], "timers": []}
     hints: list[dict] = []
     reqs: list[dict] = []
     bugs: list[dict] = []
@@ -208,6 +209,7 @@ def build_tables(trials: list[Trial], prices: dict) -> dict[str, pd.DataFrame]:
         timing["fixes"] += [{**keys, "valid": valid, **x} for x in fixes.bug_fix_rows(t)]
         timing["estimates"] += [{**keys, "valid": valid, **x} for x in estimates.estimate_rows(t, fixed)]
         timing["status_pairs"] += [{**keys, "valid": valid, **x} for x in estimates.status_pair_rows(t, fixed)]
+        timing["timers"] += timer_rows(t, keys, valid)
         bugs += bug_rows(t, keys, valid, fixed, trial_hints)
     episodes = pd.DataFrame(eps)
     hint_table, messages = pd.DataFrame(hints), pd.DataFrame(reqs)
@@ -217,6 +219,7 @@ def build_tables(trials: list[Trial], prices: dict) -> dict[str, pd.DataFrame]:
               "hint_positions": position_table(hint_table), "messages": messages,
               "requests": request_table(messages), **{k: pd.DataFrame(v) for k, v in timing.items()},
               "urgency": pd.DataFrame(urgency_rows(bugs))}
+    tables["deadlines"] = deadline_table(messages, tables["timers"])
     tables["eta"] = estimates.estimate_table(tables["estimates"], tables["status_pairs"])
     tables["levels"] = level_table(episodes, messages, tables["estimates"], tables["status_pairs"], bugs,
                                    tables["urgency"])
