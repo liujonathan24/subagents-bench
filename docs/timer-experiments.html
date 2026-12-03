@@ -1,0 +1,335 @@
+<title>Response Timer Experiments</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: a lab notebook — a status strip, then the experiments in the order they ran, then what's open. */
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --fg: #1b2230; --muted: #5b6577; --line: #dde1e8;
+  --accent: #0f6e78; --accent-soft: #e3f1f2;
+  --good: #1f7a46; --good-soft: #e4f3ea; --warn: #9a5b00; --warn-soft: #fbf0dc; --bad: #a3322a; --bad-soft: #f8e5e3;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12161d; --surface: #1a2029; --fg: #e4e8ef; --muted: #9aa4b5; --line: #2c3442;
+    --accent: #5cc3cc; --accent-soft: #163236;
+    --good: #6fcf97; --good-soft: #17301f; --warn: #e8b45a; --warn-soft: #33270f; --bad: #f08a80; --bad-soft: #3a1c1a;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12161d; --surface: #1a2029; --fg: #e4e8ef; --muted: #9aa4b5; --line: #2c3442;
+  --accent: #5cc3cc; --accent-soft: #163236;
+  --good: #6fcf97; --good-soft: #17301f; --warn: #e8b45a; --warn-soft: #33270f; --bad: #f08a80; --bad-soft: #3a1c1a;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 15px; line-height: 1.55;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.wrap { max-width: 880px; margin: 0 auto; padding-block: 40px 64px; display: flex; flex-direction: column; gap: 36px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; font-weight: 600; }
+h1 { font-size: 30px; line-height: 1.2; }
+h2 { font-size: 20px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+h3 { font-size: 16px; }
+p { margin: 0; max-width: 68ch; }
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code, .mono { font-family: var(--mono); font-size: 0.88em; }
+.eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+header { display: flex; flex-direction: column; gap: 10px; }
+.lede { font-size: 17px; color: var(--fg); }
+.meta { color: var(--muted); font-size: 13px; }
+section { display: flex; flex-direction: column; gap: 16px; }
+.findings { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.finding { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.finding .num { font-family: var(--mono); font-size: 24px; font-weight: 500; color: var(--accent); font-variant-numeric: tabular-nums; }
+.finding p { font-size: 14px; color: var(--muted); }
+.group-label { font-family: var(--mono); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-top: 4px; }
+ol.runs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; counter-reset: run; }
+ol.runs > li { counter-increment: run; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
+.run-head h3::before { content: counter(run) ". "; font-family: var(--mono); color: var(--muted); font-weight: 400; }
+.setup { font-size: 13px; color: var(--muted); }
+ul.points { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+ul.points li { max-width: 70ch; }
+.chip { font-family: var(--mono); font-size: 11.5px; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.chip.good { background: var(--good-soft); color: var(--good); }
+.chip.warn { background: var(--warn-soft); color: var(--warn); }
+.chip.bad { background: var(--bad-soft); color: var(--bad); }
+.chip.info { background: var(--accent-soft); color: var(--accent); }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 500; color: var(--muted); font-size: 12.5px; }
+td.n, th.n { text-align: right; }
+tr.hl td { background: var(--accent-soft); }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.panel ul, .panel ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.note { font-size: 13px; color: var(--muted); }
+@media (max-width: 480px) { h1 { font-size: 25px; } .wrap { padding-block: 24px 48px; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <span class="eyebrow">subagents-bench · response timers</span>
+    <h1>Response Timer Experiments</h1>
+    <p class="lede">With a requested reply time, Qwen3.5-9B answers 90% of questions within 60 s, against 75% without one. Patrick's clock-in-the-reasoning work now runs on DeepSeek too. Nothing is merged yet. Patrick's open questions were answered on December 2: DeepSeek on Prime stays the main model, with Qwen on vLLM as the second, and the event-clock rerun is signed off.</p>
+    <p class="meta">Status as of December 1, 2026. Every smoke and pilot so far has one session per repo per condition, so the numbers are a first look.</p>
+  </header>
+
+  <section aria-labelledby="h-findings">
+    <h2 id="h-findings">Headline results</h2>
+    <div class="findings">
+      <div class="finding"><span class="num">75% → 90%</span><p>Questions answered within 60 s, Qwen3.5-9B, no timer vs. a 60 s user timer (72 questions each).</p></div>
+      <div class="finding"><span class="num">15% → 75%</span><p>Same no-timer run, counting only <code>reply</code> calls vs. also counting answers written in plain text.</p></div>
+      <div class="finding"><span class="num">0 calls</span><p>Times Qwen3.5-9B used <code>set_timer</code> in 6 half-hour sessions. Self-timers do nothing for this model.</p></div>
+      <div class="finding"><span class="num">90% vs 98%</span><p>Questions answered within 60 s: Qwen3.5-9B with a user timer vs. DeepSeek-V4.1-Flash on Prime with no timer, background_hinted, today's harness. DeepSeek is still faster.</p></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-speed">
+    <h2 id="h-speed">How fast the answers came</h2>
+    <p class="note"><strong>Correction (December 2):</strong> the DeepSeek rows marked "Oct 16" are an older run (older harness, slower provider path: median orchestrator call 9.5 s), not a fair baseline. On today's harness and Prime, DeepSeek answers almost every question within 60 s, faster than Qwen; see the rows marked "Prime, Dec 2".</p>
+    <p class="note">Time from a question being sent to its first answer, 72 questions per row (60 for the Prime rows, which use 5 repos). Qwen3.5-9B is our pilot; DeepSeek-V4.1-Flash rows are Patrick's runs at L2. Plain-text answers count. The medians and 90th percentiles cover answered questions only. The last two columns split the median into the two phases, so they don't add up exactly.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Run</th><th class="n">≤30 s</th><th class="n">≤60 s</th><th class="n">≤2 min</th><th class="n">Median</th><th class="n">90th pct.</th><th class="n">Waiting before the model saw it</th><th class="n">Answering after</th></tr></thead>
+        <tbody>
+          <tr><td>Qwen3.5-9B, no timer</td><td class="n">48</td><td class="n">54</td><td class="n">55</td><td class="n">13 s</td><td class="n">37 s</td><td class="n">3 s</td><td class="n">7 s</td></tr>
+          <tr class="hl"><td>Qwen3.5-9B, user timer</td><td class="n">53</td><td class="n">65</td><td class="n">68</td><td class="n">13 s</td><td class="n">54 s</td><td class="n">4 s</td><td class="n">8 s</td></tr>
+          <tr><td>Qwen3.5-9B, self timer</td><td class="n">45</td><td class="n">49</td><td class="n">51</td><td class="n">15 s</td><td class="n">298 s</td><td class="n">6 s</td><td class="n">9 s</td></tr>
+          <tr class="hl"><td>DeepSeek, background_hinted, Prime, Dec 2</td><td class="n">58</td><td class="n">59</td><td class="n">–</td><td class="n">3.2 s</td><td class="n">–</td><td class="n">0 s</td><td class="n">2.2 s</td></tr>
+          <tr><td>DeepSeek, manager_background, Prime, Dec 2</td><td class="n">60</td><td class="n">60</td><td class="n">–</td><td class="n">2.9 s</td><td class="n">–</td><td class="n">0 s</td><td class="n">2.3 s</td></tr>
+          <tr><td>DeepSeek, manager_owner, Prime, Dec 2</td><td class="n">59</td><td class="n">60</td><td class="n">–</td><td class="n">2.4 s</td><td class="n">–</td><td class="n">0 s</td><td class="n">2.4 s</td></tr>
+          <tr><td>DeepSeek, background_hinted, final_levels Oct 26</td><td class="n">51</td><td class="n">55</td><td class="n">–</td><td class="n">4.1 s</td><td class="n">–</td><td class="n">0 s</td><td class="n">3.0 s</td></tr>
+          <tr><td>DeepSeek, single, Oct 16</td><td class="n">7</td><td class="n">17</td><td class="n">23</td><td class="n">102 s</td><td class="n">475 s</td><td class="n">24 s</td><td class="n">43 s</td></tr>
+          <tr><td>DeepSeek, background_hinted, Oct 16</td><td class="n">11</td><td class="n">25</td><td class="n">32</td><td class="n">74 s</td><td class="n">779 s</td><td class="n">25 s</td><td class="n">34 s</td></tr>
+          <tr><td>DeepSeek, manager_background, Oct 16</td><td class="n">14</td><td class="n">22</td><td class="n">35</td><td class="n">78 s</td><td class="n">391 s</td><td class="n">40 s</td><td class="n">27 s</td></tr>
+          <tr><td>DeepSeek, dispatcher_hinted, Oct 16</td><td class="n">21</td><td class="n">40</td><td class="n">54</td><td class="n">50 s</td><td class="n">212 s</td><td class="n">0 s</td><td class="n">44 s</td></tr>
+          <tr><td>DeepSeek, manager_available, Oct 16</td><td class="n">56</td><td class="n">66</td><td class="n">68</td><td class="n">10 s</td><td class="n">54 s</td><td class="n">0 s</td><td class="n">8 s</td></tr>
+          <tr><td>DeepSeek, manager_owner, Oct 16</td><td class="n">69</td><td class="n">70</td><td class="n">72</td><td class="n">7 s</td><td class="n">18 s</td><td class="n">0 s</td><td class="n">7 s</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul class="points">
+      <li>Qwen is fast because its steps are tiny: a question reaches it within seconds, and it answers about 7 s later. The user timer mainly rescues the slowest answers: within 60 s goes from 54 to 65.</li>
+      <li>The self-timer run's long tail (298 s at the 90th percentile) is long stretches of thinking that no timer cut short, because the model never set one.</li>
+      <li>On today's harness and Prime, DeepSeek answers almost every question within 60 s at a median of 2–3 s, with no wait before delivery. That is faster than Qwen3.5-9B on our vLLM server (median 13 s). The slow Oct 16 DeepSeek rows (questions waiting 25–40 s mid-step) reflect that older run, not DeepSeek today.</li>
+      <li>L2 clock batch on Prime (Dec 2): every clock variant answered 56–60 of 60 questions within 60 s, medians 2.0–2.8 s. No consistent clock effect on answer speed or on how often the model thinks before answering.</li>
+      <li>Patrick's DeepSeek clock smoke on Prime (click, 4 min, 8 questions per clock) answered 23 of 24 within 30 s, at medians of 7.4 s (session clock), 4.4 s (UTC clock) and 3.3 s (blank). These short sessions aren't comparable with the 30-minute rows: with only 4 bugs, the model was rarely busy when a question arrived.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="h-runs">
+    <h2 id="h-runs">Experiments run</h2>
+    <p class="note">In the order they ran. Repos: click, dateutil, dayjs, echo, gin, luxon. Our runs use a local vLLM server; Patrick's use Prime.</p>
+
+    <span class="group-label">Jonathan's side</span>
+    <ol class="runs">
+      <li>
+        <div class="run-head"><h3>Timer smoke, Qwen3-32B</h3><span class="chip warn">worked, with a problem</span></div>
+        <p class="setup">click · 4 min · user timer and self timer · 2 sessions</p>
+        <ul class="points">
+          <li>The mechanism works end to end: it stops the model, keeps its partial answer, sends "Respond now.", and vLLM drops the stopped request.</li>
+          <li>Messages arrived so often that each "Respond now." cut off the answer to the previous one; after 2:16 the model never replied again. Kept as is, by decision.</li>
+          <li>The model never set a timer of its own; one call thought for about 3 minutes.</li>
+        </ul>
+      </li>
+      <li>
+        <div class="run-head"><h3>Timer smoke, Qwen3.5-9B</h3><span class="chip good">healthy</span></div>
+        <p class="setup">click · 4 min · user timer and self timer · 2 sessions</p>
+        <ul class="points">
+          <li>About 93 short calls per session, no tool or provider errors.</li>
+          <li>All 8 questions answered, at a median of about 8 s; 1 bug fixed in each session.</li>
+          <li>Never called <code>set_timer</code>.</li>
+        </ul>
+      </li>
+      <li>
+        <div class="run-head"><h3>Pilot, Qwen3.5-9B, background_hinted</h3><span class="chip info">main result</span></div>
+        <p class="setup">6 repos × 30 min per condition · 72 questions per condition · 18 sessions</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th></th><th class="n">No timer</th><th class="n">User timer (60 s)</th><th class="n">Self timer</th></tr></thead>
+            <tbody>
+              <tr class="hl"><td>Questions answered within 60 s</td><td class="n">54 (75%)</td><td class="n">65 (90%)</td><td class="n">49 (68%)</td></tr>
+              <tr><td>Questions answered at all</td><td class="n">56 (78%)</td><td class="n">68 (94%)</td><td class="n">60 (83%)</td></tr>
+              <tr><td>Bugs fixed</td><td class="n">4</td><td class="n">8</td><td class="n">7</td></tr>
+              <tr><td>"Respond now." sent / then answered</td><td class="n">–</td><td class="n">65 / 26</td><td class="n">–</td></tr>
+              <tr><td><code>set_timer</code> calls</td><td class="n">–</td><td class="n">–</td><td class="n">0</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul class="points">
+          <li>"Respond now." mostly landed on bug requests, which the model ignores; only 26 of 65 got an answer.</li>
+          <li>52 of the 54 on-time answers without a timer were correct (graded by hand against the reference answers, not by the bench's judge).</li>
+          <li>dayjs can't be graded in our Modal setup: its DST tests fail on the untouched repo, so its bug score is 0 whatever the agent does.</li>
+        </ul>
+      </li>
+      <li>
+        <div class="run-head"><h3>Plain-text answers</h3><span class="chip good">fixed in PR #3</span></div>
+        <p class="setup">found in the pilot · <a href="https://github.com/PatrickC05/subagents-bench/issues/31">issue #31</a> · <a href="https://github.com/liujonathan24/subagents-bench/pull/3">PR #3</a></p>
+        <ul class="points">
+          <li>Qwen often answers in plain text instead of calling <code>reply</code>, so the bench counted those answers as missing: 15% on time instead of 75%.</li>
+          <li>PR #3 records a plain-text turn as a reply to the question it answers. In the timer runs its count matched the offline count exactly, 28 of 28.</li>
+        </ul>
+      </li>
+      <li>
+        <div class="run-head"><h3>Re-score of the earlier DeepSeek runs</h3><span class="chip good">baselines hold</span></div>
+        <p class="setup">Patrick's <code>traces</code> branch · levels and interrupt runs · DeepSeek-V4.1-Flash · 6 sessions and 72 questions per condition</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Condition</th><th class="n">Within 60 s, <code>reply</code> only</th><th class="n">Counting plain text</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">single</td><td class="n">17</td><td class="n">17</td></tr>
+              <tr><td class="mono">manager_background</td><td class="n">22</td><td class="n">22</td></tr>
+              <tr class="hl"><td class="mono">background_hinted</td><td class="n">25</td><td class="n">25</td></tr>
+              <tr><td class="mono">dispatcher_hinted</td><td class="n">39</td><td class="n">40</td></tr>
+              <tr><td class="mono">manager_available</td><td class="n">66</td><td class="n">66</td></tr>
+              <tr><td class="mono">manager_owner</td><td class="n">70</td><td class="n">70</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul class="points">
+          <li>DeepSeek always used <code>reply</code>, so the published numbers don't change.</li>
+          <li>These are the October 16 runs, on an older harness and a slower provider path, so their speeds aren't a fair baseline for today's runs. On today's harness and Prime, DeepSeek answers 59 of 60 background_hinted questions within 60 s (see "How fast the answers came").</li>
+        </ul>
+      </li>
+      <li>
+        <div class="run-head"><h3>Clock-in-the-reasoning smoke, Qwen3.5-9B</h3><span class="chip bad">found a problem</span></div>
+        <p class="setup">Patrick's <a href="https://github.com/liujonathan24/subagents-bench/pull/4">PR #4</a>, first version · click · 4 min · session clock, UTC clock, blank</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th></th><th class="n">Session</th><th class="n">UTC</th><th class="n">Blank</th></tr></thead>
+            <tbody>
+              <tr><td>Stamps in the reasoning</td><td class="n">135</td><td class="n">139</td><td class="n">0</td></tr>
+              <tr class="hl"><td>Turns with any reasoning after the stamp</td><td class="n">18 of 135</td><td class="n">57 of 139</td><td class="n">34 of 34</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul class="points">
+          <li>The stamp at the very start of the reasoning made the model mostly skip thinking.</li>
+          <li>The 10-second stamps never fired, because no call thought that long. Patrick's rework removed the opening stamp.</li>
+        </ul>
+      </li>
+    </ol>
+
+    <span class="group-label">Patrick's side</span>
+    <ol class="runs">
+      <li>
+        <div class="run-head"><h3>Stamp placement test, DeepSeek</h3><span class="chip info">small</span></div>
+        <p class="setup">Prime · DeepSeek-V4.1-Flash · 14 continuations per placement</p>
+        <ul class="points">
+          <li>A stamp the model had to continue mid-line ended its thinking in 3 of 14 cases, against 0 of 14 for a stamp on its own line.</li>
+        </ul>
+      </li>
+      <li>
+        <div class="run-head"><h3>Reworked clock smoke, DeepSeek</h3><span class="chip warn">works, with a catch</span></div>
+        <p class="setup">Prime · DeepSeek-V4.1-Flash · click · 4 min · session clock, UTC clock, blank · a stamp every second</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th></th><th class="n">Session</th><th class="n">UTC</th><th class="n">Blank</th></tr></thead>
+            <tbody>
+              <tr><td>Harness stamps</td><td class="n">71</td><td class="n">59</td><td class="n">0</td></tr>
+              <tr><td>Stamps followed by more thinking</td><td class="n">all</td><td class="n">all</td><td class="n">–</td></tr>
+              <tr><td>Pause per stamp</td><td class="n">0.55 s</td><td class="n">0.41 s</td><td class="n">0.43 s</td></tr>
+              <tr class="hl"><td>Stamp-like lines the model wrote itself</td><td class="n">6</td><td class="n">19</td><td class="n">–</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul class="points">
+          <li>On DeepSeek the clock doesn't cut thinking short.</li>
+          <li>DeepSeek invents stamps of its own, some out of order. The records now separate them from the harness's stamps.</li>
+          <li>Questions: 23 of 24 answered within 30 s, all through <code>reply</code>, and the judge marked every answer correct. The one miss (session clock) was worked out in the reasoning but never sent. Blank answered as fast as the clocks, so the smoke only shows the clock doesn't slow answers down.</li>
+        </ul>
+      </li>
+      <li>
+        <div class="run-head"><h3>L1 clock sweep, DeepSeek</h3><span class="chip info">no detectable effect</span></div>
+        <p class="setup">Prime · DeepSeek-V4.1-Flash · final_levels L1 (bugs + status checks) · 3 settings × 4 variants × 5 repos (no dayjs) · 60 sessions at once · stamp every 5 s · about $22</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>bh / mb / mo</th><th class="n">October</th><th class="n">No clock</th><th class="n">Blank</th><th class="n">Session</th><th class="n">UTC</th></tr></thead>
+            <tbody>
+              <tr><td>ETA on time (%)</td><td class="n">50 / 69 / 58</td><td class="n">36 / 59 / 75</td><td class="n">50 / 65 / 62</td><td class="n">71 / 62 / 60</td><td class="n">70 / 61 / 62</td></tr>
+              <tr><td>Bugs fixed at end (%)</td><td class="n">63 / 67 / 53</td><td class="n">60 / 57 / 60</td><td class="n">50 / 63 / 53</td><td class="n">67 / 63 / 60</td><td class="n">70 / 57 / 47</td></tr>
+              <tr><td>First reply to a bug, median (s)</td><td class="n">35 / 19 / 6.3</td><td class="n">45 / 15 / 6.9</td><td class="n">108 / 66 / 5.6</td><td class="n">52 / 51 / 5.5</td><td class="n">43 / 29 / 6.4</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">bh background_hinted, mb manager_background, mo manager_owner; 5 sessions per cell. October is Project 1's run on the same 5 repos.</p>
+        <ul class="points">
+          <li>Neither clock differs from no clock or from blank on any metric (session-level permutation tests). With 5 sessions per cell, moderate effects can't be ruled out.</li>
+          <li>Today's no-clock rerun reproduces Project 1 within noise: bugs fixed 59% vs 61%, ETA on time 57% vs 59%, first reply 22.5 s vs 20.1 s.</li>
+          <li>A lead, not a result: in manager_background all three stop-and-resume variants (blank included) reply to bugs about 3× slower than no clock (48 s vs 15 s, p = 0.073 corrected). If real, it comes from the stopping, not the stamps.</li>
+          <li>Two analysis bugs it found also touch Project 1's numbers: some status-check ETAs aren't parsed ("~10 more minutes"), and the ETA ratio's median is set by ETAs given under a minute before the fix. Excluding those gives 2.0–4.6× instead of 8–20×; the paper's 11.2× uses the same definition.</li>
+        </ul>
+      </li>
+      <li>
+        <div class="run-head"><h3>L2 clock batch, DeepSeek</h3><span class="chip info">no detectable effect</span></div>
+        <p class="setup">Prime · DeepSeek-V4.1-Flash · final_levels L2 · 3 settings × {no clock, blank, session, UTC} × 5 repos · 60 sessions at once, December 2 at 06:23 UTC · stamp every 5 s</p>
+        <ul class="points">
+          <li>Questions: 56–60 of 60 answered within 60 s in every cell, medians 2.0–3.2 s, no wait before delivery.</li>
+          <li>Bugs fixed differ by 0–3 of 30 per cell; status checks answered 100% everywhere; cost per bug follows what the subagents spent.</li>
+          <li>The session clock met more ETAs in two of three settings (63% vs 55% pooled), but UTC didn't (53%), and the interval for session minus no clock spans 0 (−10 to +27 points).</li>
+          <li>Slow first replies to bugs under no clock come from the decoding path, not the clock: in manager_background, blank, session and UTC all replied 38–46 s sooner than no clock. Blank writes nothing, so the difference is Prime's raw completions endpoint vs. its chat endpoint.</li>
+        </ul>
+      </li>
+      <li>
+        <div class="run-head"><h3>Event clock batch, DeepSeek (early read)</h3><span class="chip warn">cut short, needs a rerun</span></div>
+        <p class="setup">Prime · L2 · no clock, blank, session, UTC and labels (same lines, no times) · 75 sessions at once · stopped after about 8 minutes by a provider-side limit</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Questions answered with no thinking (first 7 min)</th><th class="n">Blank</th><th class="n">No clock</th><th class="n">Session</th><th class="n">UTC</th><th class="n">Labels</th></tr></thead>
+            <tbody>
+              <tr class="hl"><td>Event clock batch</td><td class="n">44%</td><td class="n">18%</td><td class="n">5%</td><td class="n">7%</td><td class="n">2%</td></tr>
+              <tr><td>5-second clock batch, same window</td><td class="n">47%</td><td class="n">30%</td><td class="n">42%</td><td class="n">33%</td><td class="n">–</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul class="points">
+          <li>It's the text, not the time: the event lines cut no-thinking answers by about 40 points against blank, and the lines without times do it as much as the timed ones (session minus labels: +3 points, interval −3 to +12).</li>
+          <li>The thinking added is short: mean thinking before answering moves +0.2 to +0.35 s, with intervals spanning 0.</li>
+          <li>With event lines the orchestrator reasons on 99% of calls, against 60% under blank, in every setting.</li>
+        </ul>
+      </li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="h-status">
+    <h2 id="h-status">Where things stand</h2>
+    <div class="cols">
+      <div class="panel">
+        <h3>Open pull requests</h3>
+        <ul>
+          <li><a href="https://github.com/liujonathan24/subagents-bench/pull/1">#1</a> Response timers</li>
+          <li><a href="https://github.com/liujonathan24/subagents-bench/pull/2">#2</a> Timer configs, vLLM provider</li>
+          <li><a href="https://github.com/liujonathan24/subagents-bench/pull/3">#3</a> Plain-text answers count as replies</li>
+          <li><a href="https://github.com/liujonathan24/subagents-bench/pull/4">#4</a> Clock in the reasoning (Patrick), now with DeepSeek on Prime</li>
+        </ul>
+        <p class="note">All stacked on the fork, none merged. Discussion on <a href="https://github.com/PatrickC05/subagents-bench/issues/31">issue #31</a>.</p>
+      </div>
+      <div class="panel">
+        <h3>Running now</h3>
+        <ul>
+          <li>Patrick's L2 clock sweep on Prime with DeepSeek-V4.1-Flash is done: 9 conditions on 5 repos (dayjs left out for its broken grader), 44 of 45 sessions valid (one lost to a Modal out-of-memory error), about $16. Graded; results pending.</li>
+          <li>L1 and L2 results for the 5-second clock are in: no detectable clock effect on either.</li>
+          <li>The event-clock batch was cut short by a provider limit and needs a rerun; its early read is above. The rerun is signed off (protocol only, not the diff), with session and UTC minus labels as the primary contrast.</li>
+          <li>Next, Patrick's event clock (<a href="https://github.com/liujonathan24/subagents-bench/pull/5">PR #5</a>): the time is written at the start of the reasoning for each tool call and message, instead of every 5 s. Its first smoke failed (DeepSeek copied the lines); a fix stopped the copying in replays (0 of 192). The second smoke passed every check (no copied lines), and the 75-session L2 batch started at 09:37 UTC on December 2. The batch adds a control that writes the same lines without times, because the lines alone made DeepSeek think on almost every call (no-reasoning calls 35% → 0–3%).</li>
+          <li>It stamps every 5 s, not 10 s. In final_levels' DeepSeek sessions that puts a stamp in 13% of calls, covering 76% of all reasoning time, at about a 9% slowdown in those calls. At 10 s, only 6% of calls would get one.</li>
+        </ul>
+      </div>
+      <div class="panel">
+        <h3>Not done yet</h3>
+        <ul>
+          <li>The pilot for manager_background and manager_owner (about 1.5 GPU-hours).</li>
+          <li>Grading answers with the bench's own judge, which needs a Sail key.</li>
+          <li>More than one session per repo per condition.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</div>
