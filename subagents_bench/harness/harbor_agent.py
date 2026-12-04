@@ -7,7 +7,9 @@ The synchronous orchestrator runs in a worker thread; records go to harbor's ``l
 (the trial's ``agent/``). With ``interactive`` in the config the episode is a timed session
 (:mod:`subagents_bench.interactive`) whose hints come from the task dir harbor runs (its
 ``tests/swesweep_eval.json``, read here on the host; generated reports from
-``$SUBAGENTS_BENCH_HINTS_DIR``); when it ends, the commands its agents left running are killed. On harbor's cancel (its agent timeout) the agent stops the episode,
+``$SUBAGENTS_BENCH_HINTS_DIR``); when it ends, the commands its agents left running are killed. A Gaia2 task
+(``interactive.world: gaia2``) has no container: its session runs the scenario's world in this process
+(:func:`_run_gaia2`, :mod:`subagents_bench.harness.gaia2`). On harbor's cancel (its agent timeout) the agent stops the episode,
 waits up to 30 s for the thread, kills every agent command still running in the container
 (cancelling a ``docker exec`` client leaves the process running, and the verifier grades the
 same container next), removes the arbiter copies and finalizes the episode as ``cancelled``.
@@ -29,6 +31,7 @@ from harbor.models.agent.context import AgentContext, ModelUsage
 from .. import __version__
 from ..config import load_config, load_dotenv
 from ..environment import HarborEnvironment
+from ..gaia2.tasks import is_gaia2_task
 from ..hints import HINTS_DIR_ENV, HintError, order_seed, schedule
 from ..interactive import InteractiveOrchestrator
 from ..llm import ChatClient, LLMError
@@ -60,13 +63,14 @@ def kill_script(state_root: str) -> str:
     return KILL_SCRIPT.format(root=shlex.quote(state_root))
 
 
-def task_path(trial_dir: Path) -> Path | None:
-    """The task dir harbor runs, from the trial's ``config.json`` (relative to harbor's cwd)."""
+def task_path(trial_dir: Path, base: Path | None = None) -> Path | None:
+    """The task dir harbor runs, from the trial's ``config.json``; a relative path is relative to harbor's cwd,
+    which is ``base`` (default: this process's cwd, as inside harbor; the sweep runs harbor in its spec's root)."""
     try:
         p = Path(json.loads((trial_dir / "config.json").read_text())["task"]["path"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return p if p.is_absolute() else Path.cwd() / p
+    return p if p.is_absolute() else (Path.cwd() if base is None else Path(base)) / p
 
 
 def task_name(trial_dir: Path) -> str:
@@ -106,6 +110,10 @@ class OrchestratorAgent(BaseAgent):
         pass
 
     async def run(self, instruction: str, environment: Any, context: AgentContext) -> None:
+        trial_dir = Path(self.logs_dir).parent
+        path = task_path(trial_dir)
+        if path is not None and is_gaia2_task(path):
+            return await self._run_gaia2(instruction, path, trial_dir, context)
         env = HarborEnvironment(environment, asyncio.get_running_loop())
         if self.state_root:
             env.state_root = self.state_root
@@ -136,6 +144,38 @@ class OrchestratorAgent(BaseAgent):
             if hints is not None and not cancelled:  # stopped background subagents leave commands running
                 rec.update(end_kill=await self._kill(environment, env.state_root))
             self._fill_context(context)
+        if fut.result() == "billing_error":
+            raise rec.failure
+        if fut.result() == "provider_error":
+            raise ProviderUnavailableError(f"episode ended with provider_error: {rec.failure}") from rec.failure
+
+    async def _run_gaia2(self, instruction: str, path: Path, trial_dir: Path, context: AgentContext) -> None:
+        """A Gaia2 session: the world prepared from the task dir, the interactive orchestrator acting in it, then
+        the world's events and hard verdict written (also after a cancel, so the verifier has one)."""
+        from ..gaia2.world import env_flags
+        from .gaia2 import WORKDIR, make_world, session_hints, write_results
+        i = self.config.interactive
+        if i is None or i.world != "gaia2":
+            raise HintError(f"{path.name} is a Gaia2 task: its condition needs interactive.world: gaia2")
+        world = await asyncio.to_thread(make_world, self.config, path)
+        hints = session_hints(world)
+        rec = self.recorder = EpisodeRecorder(self.logs_dir, self.config, task_name=task_name(trial_dir),
+                                              trial_name=trial_dir.name)
+        rec.update(hint_order_seed=order_seed(i, sweep_round(trial_dir)), gaia2_env=env_flags())
+        orch = InteractiveOrchestrator(self.config, world, rec, WORKDIR, hints, self.client_factory)
+        fut = asyncio.ensure_future(asyncio.to_thread(orch.run, instruction))
+        try:
+            await asyncio.shield(fut)
+        except asyncio.CancelledError:
+            rec.stop_event.set()
+            await asyncio.wait({fut}, timeout=self.CANCEL_GRACE_SEC)
+            rec.finalize("cancelled", "cancelled by harbor (agent timeout)")
+            await asyncio.to_thread(write_results, world, self.logs_dir)
+            raise
+        finally:
+            self._fill_context(context)
+        v = await asyncio.to_thread(write_results, world, self.logs_dir)
+        rec.update(gaia2_success_hard=v.get("success"))
         if fut.result() == "billing_error":
             raise rec.failure
         if fut.result() == "provider_error":
