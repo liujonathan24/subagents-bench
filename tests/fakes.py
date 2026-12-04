@@ -45,6 +45,9 @@ class Reply:
     latency: float | None = None
     reasoning_details: list[dict[str, Any]] = field(default_factory=list)
     tool_at: float | None = None  # with a cancel: when the tool calls start streaming (default: at the end)
+    # with a cancel: the reasoning streamed in pieces at these seconds after the request (the reply's reasoning is
+    # then their text; the time interrupt's stop rule is checked after each, as the chat client checks it)
+    reasoning_at: list[tuple[float, str]] = field(default_factory=list)
 
 
 Script = list | Callable[..., Any]
@@ -67,11 +70,12 @@ class FakeClient:
         one: its reasoning at once, its text halfway, its tool calls at ``tool_at``; a cancel raises
         CallInterrupted. With ``clock`` (the clock in the reasoning) the reply is one segment with no stamp: a
         scripted reasoning is shorter than any interval, and nothing is written where it starts (the segments
-        and stamps themselves: tests/test_cot_clock.py)."""
+        and stamps themselves: tests/test_cot_clock.py). A cancel's ``stop_rule`` (the time interrupt) is checked
+        after every chunk fed, as the chat client checks it."""
         t_start = time.time()
         with self._lock:
             self.requests.append({"system": system, "messages": copy.deepcopy(messages), "tools": [t.name for t in tools],
-                                  "clock": clock})
+                                  "clock": clock, "stop_rule": cancel.stop_rule if cancel is not None else None})
             self.in_flight += 1
             self.max_in_flight = max(self.max_in_flight, self.in_flight)
             if callable(self.script):
@@ -89,14 +93,16 @@ class FakeClient:
                 _stream(item, delay, t_start, cancel)
             if isinstance(item, BaseException):
                 raise item
+            reasoning = item.reasoning or "".join(piece for _, piece in item.reasoning_at)
+            first = cancel.t_first if cancel is not None and item.reasoning_at and cancel.t_first else time.time()
             return LLMResponse(
                 text=item.text, tool_calls=copy.deepcopy(item.tool_calls),
                 finish_reason=item.finish_reason or ("tool_calls" if item.tool_calls else "stop"),
-                reasoning=item.reasoning,
+                reasoning=reasoning,
                 reasoning_details=copy.deepcopy(item.reasoning_details),
                 prompt_tokens=item.prompt_tokens, cached_tokens=item.cached_tokens,
-                completion_tokens=item.completion_tokens, reasoning_tokens=len(item.reasoning) // 4 or None,
-                t_start=t_start, t_first_chunk=time.time(), t_end=time.time(),
+                completion_tokens=item.completion_tokens, reasoning_tokens=len(reasoning) // 4 or None,
+                t_start=t_start, t_first_chunk=first, t_end=time.time(),
                 n_segments=1 if clock is not None else 0, n_stamps=0,
             )
         finally:
@@ -111,6 +117,7 @@ def _stream(item: Any, delay: float, t_start: float, cancel: CallCancel) -> None
     if isinstance(item, Reply):
         if item.reasoning:
             events.append((0.0, {"reasoning_content": item.reasoning}))
+        events += [(at, {"reasoning_content": piece}) for at, piece in item.reasoning_at]
         if item.text:
             events.append((delay / 2, {"content": item.text}))
         at = delay if item.tool_at is None else item.tool_at
@@ -122,6 +129,7 @@ def _stream(item: Any, delay: float, t_start: float, cancel: CallCancel) -> None
         while events and t_start + events[0][0] <= now:
             acc.feed({"choices": [{"index": 0, "delta": events.pop(0)[1]}]})
             cancel.t_first = cancel.t_first or now
+            cancel.check_stop(now)  # the time interrupt, if the call has one
         if cancel.is_set():
             raise CallInterrupted("interrupted while streaming")
         if now >= t_start + delay:

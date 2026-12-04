@@ -1,7 +1,8 @@
 """The analysis tables: one row per trial (episodes), per record (calls, tools, dispatches,
 arbitrations) and per (sweep, condition), plus the summary and the delegation gate; for
 interactive sessions per hint and message, and for the levels experiment per replayed bug fix
-(fixes), estimate, status-check pair, urgent bug and (sweep, setting, level) (``levels.py``)."""
+(fixes), estimate, status-check pair, urgent bug and (sweep, setting, level) (``levels.py``); for
+Gaia2 sessions per session and (sweep, condition) (``gaia2.py``)."""
 
 from __future__ import annotations
 
@@ -16,7 +17,9 @@ import pandas as pd
 
 from ..config import SCOPES, STRATEGIES
 from ..cot_clock import STAMP_LIKE
+from ..tool_clock import arg_strings
 from . import estimates, fixes
+from .gaia2 import gaia2_conditions, gaia2_rows, is_gaia2
 from .fairplay import tool_flags
 from .interactivity import condition_table as interactivity_table
 from .interactivity import hint_rows, position_table
@@ -105,8 +108,15 @@ def clock_health(ep: dict, recs: dict[str, list[dict]]) -> dict[str, Any]:
     without (``n_model_event_lines``: the model writing events itself, labels's included) and
     ``orch_stamp_pause_sec`` the interval clock's stamp pauses, each summed; ``orch_latency_median_sec`` the median
     time to a call's first chunk (Prime's load); ``orch_reply_stamps`` the stamps in the text of the replies the user
-    read (replies.jsonl), clock lines leaked to the user."""
-    calls = [c for c in recs.get("calls", []) if c.get("role") == "orchestrator" and c.get("error") is None]
+    read (replies.jsonl), clock lines leaked to the user; ``orch_arg_stamps`` the stamps in the arguments of the
+    orchestrator's tool calls (tools.jsonl, every string, each cut at 2000 characters: a stamp in an email, an app
+    action or a reply reaches the apps), in every arm. The time on the chat endpoint (0 elsewhere): ``orch_time_lines``
+    the time the orchestrator's calls received (``n_time_lines``: the tool clock's lines in the tool results,
+    docs/DESIGN.md, *Tool clock*; the time interrupt's messages, *Time interrupt*), ``orch_time_interrupts`` the calls
+    the time interrupt stopped (not among the calls above: their reasoning goes on in the next call) and
+    ``orch_time_pause_sec`` its pauses, from each stop to the next call's first chunk (``time_pause_sec``)."""
+    every = [c for c in recs.get("calls", []) if c.get("role") == "orchestrator"]
+    calls = [c for c in every if c.get("error") is None]
     t0, wall = ep.get("session_t0"), ((ep.get("config") or {}).get("interactive") or {}).get("wall_clock_sec")
     mid = t0 + wall / 2 if t0 is not None and wall is not None else None
     think = [call_think_sec(c) for c in calls]
@@ -123,6 +133,11 @@ def clock_health(ep: dict, recs: dict[str, list[dict]]) -> dict[str, Any]:
         "orch_latency_median_sec": _median([c["t_first_chunk"] - c["t_start"] for c in calls
                                             if c.get("t_first_chunk") is not None]),
         "orch_reply_stamps": sum(len(STAMP_LIKE.findall(x.get("text") or "")) for x in recs.get("replies", [])),
+        "orch_arg_stamps": sum(len(STAMP_LIKE.findall(a)) for x in recs.get("tools", [])
+                               if x.get("role") == "orchestrator" for a in arg_strings(x.get("arguments"))),
+        "orch_time_lines": sum(c.get("n_time_lines") or 0 for c in every),
+        "orch_time_interrupts": sum(1 for c in every if c.get("interrupt_cause") == "time"),
+        "orch_time_pause_sec": sum(c.get("time_pause_sec") or 0.0 for c in every),
     }
 
 
@@ -189,7 +204,8 @@ def build_tables(trials: list[Trial], prices: dict) -> dict[str, pd.DataFrame]:
     """Every table. The levels tables (fixes, estimates, status_pairs, eta: the estimates per
     (sweep, condition), urgency, levels) are empty without replies, replayed fix times
     (``fix-times``) or levels conditions; the question rows of ``messages`` gain
-    ``levels.QUESTION_COLUMNS``."""
+    ``levels.QUESTION_COLUMNS``. With a Gaia2 session among the trials, also ``gaia2`` and
+    ``gaia2_conditions`` (``gaia2.py``); without one there are no such tables."""
     eps = [episode_row(t, prices) for t in trials]
     recs: dict[str, list[dict]] = {"calls": [], "tools": [], "dispatches": [], "arbitrations": []}
     timing: dict[str, list[dict]] = {"fixes": [], "estimates": [], "status_pairs": []}
@@ -220,6 +236,9 @@ def build_tables(trials: list[Trial], prices: dict) -> dict[str, pd.DataFrame]:
     tables["eta"] = estimates.estimate_table(tables["estimates"], tables["status_pairs"])
     tables["levels"] = level_table(episodes, messages, tables["estimates"], tables["status_pairs"], bugs,
                                    tables["urgency"])
+    if any(is_gaia2(t) for t in trials):
+        tables["gaia2"] = gaia2_rows(trials)
+        tables["gaia2_conditions"] = gaia2_conditions(tables["gaia2"])
     return tables
 
 

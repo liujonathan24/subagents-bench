@@ -37,6 +37,15 @@ SUFFIX = {"L0": "baseline", "L1": "eta", "L2": "questions", "L3": "urgent"}
     ("background_hinted_eta_cot_session", ("background_hinted (session clock)", "L1")),
     ("manager_background_questions_cot_blank", ("manager_background (blank clock)", "L2")),
     ("manager_owner_eta_cot_wall", (None, None)),
+    # the tool clock on the chat endpoint (gaia2_time_cot): the event clock's lines in the tool results; no interval
+    # clock there
+    ("single_baseline_tool_event_session", ("single (session event clock, tool results)", "L0")),
+    ("background_hinted_tool_event_utc", ("background_hinted (utc event clock, tool results)", "L2")),
+    ("single_baseline_tool_session", (None, None)), ("single_baseline_msg_event_session", (None, None)),
+    # the time interrupt: the time as a user message every X seconds
+    ("single_baseline_msg_session", ("single (session clock, user message)", "L0")),
+    # the baseline without the apps' clock (SystemApp__get_current_time): a setting of its own at L0
+    ("single_noclock_baseline", ("single_noclock", "L0")),
 ])
 def test_setting_level(condition, want):
     assert setting_level(condition) == want

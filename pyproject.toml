@@ -31,7 +31,9 @@ harbor = ["harbor==0.24.0; python_version >= '3.12'"]
 # sweep spec); needs a Modal token (`modal token new`, ~/.modal.toml).
 modal = ["harbor[modal]==0.24.0; python_version >= '3.12'"]
 dev = ["pytest>=8.0"]
-all = ["subagents-bench[harbor,modal,dev]"]
+# Gaia2 scenarios (Meta's ARE simulator), run in-process next to harbor (configs/sweeps/gaia2_time*.yaml)
+gaia2 = ["meta-agents-research-environments==1.2.0; python_version >= '3.12'"]
+all = ["subagents-bench[harbor,modal,dev,gaia2]"]
 
 [project.scripts]
 subagents-bench = "subagents_bench.cli:main"
@@ -44,3 +46,13 @@ include = ["subagents_bench*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv]
+# ARE 1.2.0 pins exact versions that harbor 0.24.0 and this lock have moved past (pydantic 2.10, litellm 1.71,
+# python-dotenv 1.0, ...): these overrides keep every other pin of the lock as it was. ARE runs on them (its
+# oracle replay and judge give the same verdicts on all 160 Gaia2 time scenarios as under its own pins).
+override-dependencies = [
+    "pydantic>=2.12,<3", "litellm>=1.92,<2", "python-dotenv>=1.1.1,<2", "click>=8.4.2,<9",
+    "huggingface-hub>=0.34,<2", "docstring-parser>=0.16,<1", "numpy>=2.2.6", "pandas>=2.2.3",
+    "fsspec>=2024.12", "pillow>=11.1", "datasets>=4.0",
+]

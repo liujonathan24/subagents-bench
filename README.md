@@ -806,6 +806,18 @@ mkdir -p jobs/swe_interactive_cot_events/hints && cp data/questions/*.questions.
 scripts/run_experiment.sh configs/sweeps/swe_interactive_cot_events.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml --jobs-at-once 15
 ```
 
+The tool clock (`interactive.tool_clock: true`; docs/DESIGN.md, *Tool clock*)
+writes the event clock's lines for each tool call into the call's result on the
+chat endpoint, where the baseline runs, instead of the reasoning: the result
+opens with "[3:10 elapsed] <tool> started" and closes with "[3:12 elapsed]
+<tool> ended". The harness writes them; the tools are unchanged.
+`gaia2_time_cot.yaml` runs it next to the event clock. The time interrupt
+(`interactive.time_interrupt_every_sec: X`; docs/DESIGN.md, *Time interrupt*)
+sends "[3:12 elapsed]" as a user message every X seconds of session time: a
+call still reasoning is stopped at a line end and its reasoning kept, and a
+wait ends. `gaia2_time_interrupt_smoke.yaml` runs it at X = 15, 30 and 60 s,
+and `gaia2_time_cot.yaml` at 15 s.
+
 ### Models: the same sweeps on Prime Inference
 
 The DeepSeek runs used Sail, which serves few of the models issue #23 compares;
@@ -842,6 +854,57 @@ scripts/run_experiment.sh configs/sweeps/swe_interactive_levels.yaml --model con
   --only single_baseline manager_background_baseline background_hinted_baseline --jobs-at-once 3
 scripts/analyze.sh jobs/swe_interactive_levels-claude-opus-5.5
 ```
+
+## Gaia2: the time split
+
+The same sessions on Gaia2's `time` split (160 scenarios of Meta's ARE
+simulator) in place of SWE-sweep's bugs (docs/DESIGN.md, *Gaia2*). A session
+is one scenario run in real time in harbor's process, with no container, and
+one agent alone (`topology: single`, no subagents), as Gaia2's own agent runs:
+the user's apps (contacts, calendar, emails, two messaging apps, shopping,
+apartments, cabs, city, files) are its tools, the scenario's task is message
+#1, and the scenario's timed events that notify (new emails and messages,
+calendar invites, cancellations; 355 in the split, a median of 2 per scenario)
+arrive as the apps' notifications. Nothing else that asks for anything is
+sent: no status checks, questions or response timers (gaia2_time_cot's clocks
+add the time, with no id and nothing to answer; gaia2_time_timer's hurry-up
+asks for what is due). Gaia2's judge checks each action against the
+scenario's reference, its time included (-10/+25 s around the reference's
+delay after what it reacts to).
+
+```bash
+uv sync --all-extras                 # the gaia2 extra: ARE 1.2.0 (Python >= 3.12)
+scripts/get_gaia2.sh                 # the 160 tasks and the Files app's data in ../gaia2-time (once)
+.venv/bin/subagents-bench preflight configs/sweeps/gaia2_time.yaml --oracle
+scripts/run_experiment.sh configs/sweeps/gaia2_time_smoke.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+scripts/run_experiment.sh configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+.venv/bin/subagents-bench gaia2-judge configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
+```
+
+| Spec | Conditions |
+|---|---|
+| `gaia2_time.yaml` | `single_baseline`: the agent alone with the task; 7-minute sessions, 156 scenarios (the 4 whose reference fails ARE's own judge left out) |
+| `gaia2_time_cot.yaml` | the time since the session started: `single_baseline`, `single_baseline_cot_event_session` (a line per event at the start of each call's reasoning) , `single_baseline_tool_event_session` (the tool clock: each tool result opens with its call's "started" line and closes with its "ended" line) , `single_baseline_msg_session` (the time interrupt: every 15 s, the time as a user message, which stops the model's reasoning or ends its wait) and `single_noclock_baseline` (the baseline without the apps' clock, `SystemApp__get_current_time`) |
+| `gaia2_time_smoke.yaml` | the five conditions of `gaia2_time_cot.yaml` on a single-turn and a two-turn scenario |
+| `gaia2_time_interrupt_smoke.yaml` | the time interrupt every 15, 30 and 60 s on the same two scenarios, to choose its X |
+| `gaia2_time_timer.yaml` | the hurry-up: `single_baseline` and `single_wait_cap`, where a wait ends once an action of the reference is due and not done (5 to 20 s after its due time, once per action) and the harness sends "Hurry up: do now whatever is due." |
+| `gaia2_time_timer_smoke.yaml` | its two conditions on the same two scenarios |
+| `gaia2_time_noclock.yaml` | the last batch: the clock arms of `gaia2_time_cot.yaml` and the hurry-up of `gaia2_time_timer.yaml` without the apps' clock (`single_noclock_baseline_cot_event_session`, `single_noclock_baseline_tool_event_session`, `single_noclock_baseline_msg_session`, `single_noclock_wait_cap`) and their same-batch control, `single_noclock_baseline` |
+| `gaia2_time_noclock_smoke.yaml` | its five conditions on the same two scenarios |
+
+The session writes the verdict of Gaia2's judge without its LLM checks, which
+is the trial's reward until `gaia2-judge SPEC` adds the LLM checks of the text
+the agent wrote. Its judge model is the spec's `judge`,
+`configs/sail/judge.yaml` (the cheapest model on Sail's balanced tier, with
+reasoning off, about $0.05 per 156 sessions), or `--judge-model FILE`: only
+the judge runs on Sail, the agent on the `--model` file. Gaia2's own judge model is
+Llama-3.3-70B-Instruct. The analysis
+writes `gaia2.csv` and `gaia2_conditions.csv` next to its other tables
+(docs/DATA.md). The harness differs from Gaia2's own runner and agent in how
+time passes, the agent loop, the prompt and the judge (docs/DESIGN.md,
+*Gaia2*), so its success rates are for comparing conditions with each other,
+not with Gaia2's published numbers.
 
 ## Where data and figures land
 

@@ -21,6 +21,7 @@ from .llm import (BillingError, CallCancel, CallInterrupted, ChatClient, LLMErro
 from .prompts import LENGTH_CUTOFF_NOTE, LENGTH_CUTOFF_REPLY, orchestrator_prompt, step_note
 from .records import EpisodeRecorder, Who
 from .subagent import Runtime, new_dispatch, run_dispatch
+from .gaia2.world import APPS_CLOCK_TOOL
 from .tools import ToolContext, ToolOutput, run_tool, tool_specs, truncate
 
 SPAWN_SPEC = ToolSpec(
@@ -47,8 +48,18 @@ class Orchestrator:
         env.stop_event = rec.stop_event
         self.client_factory = client_factory
         self.subagents = config.topology == "subagents"
-        self.own_tools = config.orchestrator_tools
-        self.specs = tool_specs(self.own_tools, config.budget) + ([SPAWN_SPEC] if self.subagents else []) + [FINISH_SPEC]
+        # a Gaia2 world (interactive.world): the apps' tools in place of the container's (every one: config gives
+        # the agent alone every shell tool; gaia2.world.Gaia2World.tool_names)
+        self.world = getattr(env, "world", None)
+        if self.world is not None:
+            self.own_tools = env.tool_names(config.orchestrator_tools)
+            if not config.interactive.apps_clock:  # the apps' clock left out: a call to it is an unknown tool
+                self.own_tools = [n for n in self.own_tools if n != APPS_CLOCK_TOOL]
+            own_specs = env.specs(self.own_tools)
+        else:
+            self.own_tools = config.orchestrator_tools
+            own_specs = tool_specs(self.own_tools, config.budget)
+        self.specs = own_specs + ([SPAWN_SPEC] if self.subagents else []) + [FINISH_SPEC]
         self.system = orchestrator_prompt(config, workdir)
         b = config.budget
         self.ctx = ToolContext(env, "orchestrator", workdir, config.tools.max_output_chars, b.command_timeout_sec,
@@ -115,6 +126,19 @@ class Orchestrator:
         orchestrator's previous call (InteractiveOrchestrator._call_clock)."""
         return self.cot_clock
 
+    def _call_options(self) -> dict[str, Any]:
+        """More arguments for this step's ``rec.llm`` (none here: the call is made as it always was). The interactive
+        time channels add the time interrupt's ``stop_rule`` and the records' ``extra`` fields."""
+        return {}
+
+    def _result_text(self, tc: ToolCall, out: ToolOutput) -> str:
+        """A tool call's result as the model reads it (the interactive tool clock adds its time lines)."""
+        return out.text
+
+    def _step_fields(self) -> dict[str, Any]:
+        """More fields for this step's ``steps.jsonl`` record (none here; the interactive time channels add theirs)."""
+        return {}
+
     def _step(self, step: int) -> str | None:
         """One step -> an exit reason, or None to go on. Its step record is written in any case."""
         t_start = time.time()
@@ -125,7 +149,7 @@ class Orchestrator:
         try:
             try:
                 r, call_id = self.rec.llm(self.who, self.rt.orch_client, self.system, self.messages, self.specs, step,
-                                          self._interrupt, self._call_clock())
+                                          self._interrupt, self._call_clock(), **self._call_options())
             except CallInterrupted as e:  # the next step delivers what interrupted it
                 interrupted, call_id = True, getattr(e, "call_id", None)
                 self.last_interrupt_cause = getattr(getattr(e, "cancel", None), "cause", None)
@@ -152,7 +176,7 @@ class Orchestrator:
                     continue
                 out = self._tool(tc, step, call_id, groups)
                 finished = tc.name == "finish" and self.has_finish
-                results.append(ToolResult(tc.id, out.text, out.is_error))
+                results.append(ToolResult(tc.id, self._result_text(tc, out), out.is_error))
                 if self.rec.stop_event.is_set():
                     raise AgentStopped("episode stopped")
             last = results[-1]
@@ -163,6 +187,7 @@ class Orchestrator:
             self.rec.write("steps", {
                 "step": step, "call_id": call_id, "t_start": t_start, "t_llm_end": t_llm_end, "t_end": time.time(),
                 "tool_names": names, "group_ids": groups, "finished": finished, "interrupted": interrupted,
+                **self._step_fields(),
             })
 
     def _tool(self, tc: ToolCall, step: int, call_id: str, groups: list[str]) -> ToolOutput:
@@ -182,6 +207,8 @@ class Orchestrator:
             groups.append(group_id)
             return record(lambda: self._spawn(instructions, step, group_id), self.who.with_group(group_id))
         if tc.name in self.own_tools:
+            if self.world is not None:
+                return record(lambda: self.env.run(tc.name, tc.arguments))
             return record(lambda: run_tool(self.ctx, tc.name, tc.arguments))
         msg = f"[error] unknown tool {tc.name!r}; available: {', '.join(s.name for s in self.specs)}"
         return record(lambda: ToolOutput(msg, is_error=True))

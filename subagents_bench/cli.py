@@ -1,5 +1,5 @@
-"""Command line: ``subagents-bench validate|preflight|sweep|hints|questions|grade-answers|fix-times`` (exit codes in
-:mod:`subagents_bench.sweep`; fix-times's in :mod:`subagents_bench.fixtimes`)."""
+"""Command line: ``subagents-bench validate|preflight|sweep|hints|questions|grade-answers|fix-times|gaia2-tasks|
+gaia2-judge`` (exit codes in :mod:`subagents_bench.sweep`; fix-times's in :mod:`subagents_bench.fixtimes`)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ import sys
 import yaml
 
 from . import fixtimes, sweep
-from .config import ConfigError, load_config, load_dotenv
+from .gaia2 import tasks as gaia2_tasks
+from .config import ConfigError, load_config, load_dotenv, load_model
 
 
 def _rounds(text: str) -> list[int]:
@@ -72,6 +73,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="trials replayed at once, one Modal sandbox each (default 24)")
     p.add_argument("--only-trial", metavar="SUBSTR", help="only the trials whose <job>/<trial> contains SUBSTR")
     p.add_argument("--dry-run", action="store_true", help="list the trials and states to replay; touch nothing")
+    p = sub.add_parser("gaia2-tasks", help="write Gaia2's time split as harbor tasks (scripts/get_gaia2.sh)")
+    gaia2_tasks.add_arguments(p)
+    p = sub.add_parser("gaia2-judge", help="judge a Gaia2 sweep's finished trials again with Gaia2's LLM judge")
+    _spec(p)
+    p.add_argument("--force", action="store_true", help="judge again trials this model already judged")
+    p.add_argument("--judge-model", metavar="FILE",
+                   help="judge with this model file (default: the spec's judge, else the writer model)")
     return parser
 
 
@@ -90,9 +98,13 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "validate":
         return _validate(args.configs)
+    if args.cmd == "gaia2-tasks":  # no spec
+        return gaia2_tasks.run(args)
     try:
         spec = sweep.load_spec(args.spec, model=args.model)
         jobs = sweep.plan(spec, args.only, args.rounds, args.job) if args.cmd == "sweep" else []
+        judge = load_model(sweep.model_file(args.judge_model, spec.root)) \
+            if getattr(args, "judge_model", None) else None
     except (ConfigError, OSError, yaml.YAMLError) as e:
         print(f"[FAIL] {e}", file=sys.stderr)
         return 2
@@ -109,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
             return sweep.make_questions(spec, per_task=args.per_task, force=args.force)
         if args.cmd == "grade-answers":
             return sweep.grade_answers(spec, force=args.force)
+        if args.cmd == "gaia2-judge":
+            return sweep.gaia2_judge(spec, force=args.force, judge_model=judge)
         if args.cmd == "fix-times":
             if args.concurrency < 1:
                 print("[FAIL] --concurrency must be at least 1", file=sys.stderr)

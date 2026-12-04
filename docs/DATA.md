@@ -23,10 +23,12 @@ jobs/<sweep>/
                                       SWE-sweep's collect hook: the workspace's diff against `baseline` after
                                       the session, which the verifier graded (`fix-times`' final state)
   _partial/<job>.<k>/                 a job run moved aside before its rerun (never analysed)
-  _oracle/                            preflight --oracle: harbor's oracle agent on every task
+  _oracle/                            preflight --oracle: harbor's oracle agent on every task (a Gaia2 spec's:
+                                      `Gaia2OracleAgent`, the reference's replay judged with the hard checks)
   tasks.json                          with a local `dataset_path`: the source dir, its git commit and dirtiness,
                                       and per task a sha256 of the dir harbor runs (`tasks`) and its bugs
-                                      (`n_subtasks`: the subtasks in its tests/swesweep_eval.json, else null)
+                                      (`n_subtasks`: the subtasks in its tests/swesweep_eval.json, 1 for a Gaia2
+                                      task (the scenario), else null)
   tasks/<task>/                       with `platform` set: the sweep's tasks copied from `dataset_path` with
                                       their Dockerfiles pinned (the dirs harbor runs)
   hints/<task>.json                   interactive sweeps with `hint_detail: report`: {task, model, generated_at,
@@ -89,13 +91,15 @@ still unwinding after harbor's cancel) are dropped.
 | `backoff_sec` | seconds slept between attempts |
 | `stream_repairs` | re-sent or clashing tool calls repaired in the stream (docs/DESIGN.md) |
 | `one_call_retry` | the reply came from a retry that asked for exactly one tool call, after a stream error once a tool call had started (Sail's Gemma-4 parsing of several tool calls in one reply; docs/DESIGN.md) |
-| `error` | null; `cancelled` (the episode stopped during the call); `interrupted` (`interactive.interrupt`: a user message aborted the orchestrator's call; not a failure); else `<ErrorClass>: <message>` (`ProviderError`, `BillingError`, `ContextLengthError`, ...) |
+| `error` | null; `cancelled` (the episode stopped during the call); `interrupted` (`interactive.interrupt`: a user message aborted the orchestrator's call; or a response timer, or the time interrupt stopped it: `interrupt_cause`; not a failure); else `<ErrorClass>: <message>` (`ProviderError`, `BillingError`, `ContextLengthError`, ...) |
 | `n_chunks` | stream chunks carrying content, reasoning or a tool call (Sail: about 16 tokens each; a clocked call on Prime: its tokens, since Prime's merged chunks are fed token by token); null for a failed call |
 | `tokens_estimated` | the token counts are estimates: an interrupted call whose stream ended before the provider's usage chunk (docs/DESIGN.md, *Interrupts*), or a call with the clock in the reasoning on a server that returned no token ids for a segment stopped for a stamp (its tokens are its chunks, one token each on vLLM) or whose reasoning tags are not one token each (its `reasoning_tokens` are then the tokens streamed while the reasoning was open), or a call on Prime decoded in more than one segment (a stamp, a blank stop or a retried segment: its `prompt_tokens` are its last segment's prompt less the reply it went on from, the stamps' tokens estimated); false otherwise |
-| `partial_text_chars`, `partial_reasoning_chars`, `prompt_chars` | interrupted calls only: the characters of text and reasoning streamed before the abort (dropped from the conversation after a message interrupt; kept after a timer interrupt, see `timers.jsonl`'s `kept_chars`), and of the request (the prompt estimate's basis) |
-| `interrupt_cause` | interrupted calls only: `message` (`interactive.interrupt`) or `timer` (a response timer fired: docs/DESIGN.md, *Response timers*); absent in records written before it existed |
-| `n_segments`, `n_stamps`, `segment_prompt_tokens`, `stamp_pause_sec`, `n_dropped_tokens`, `reasoning_after_cuts`, `n_model_stamps`, `stamp_times` | calls with the clock in the reasoning only (`interactive.cot_clock`; docs/DESIGN.md, *Clock in the reasoning*): the raw completion requests the reply was decoded in (vLLM's `/v1/completions`, Prime's `/api/v1/completions`), the stamps written into its reasoning (0 for `blank`), the prompt tokens of all of them (the prefill work; `prompt_tokens` is the conversation, once; on Prime an interrupted call's leaves the conversation out), the seconds from stopping a segment to the next one's first token (the stamps' cost), the tokens a merged chunk streamed past a stamp's point, which are not in the reply (Prime; 0 on vLLM), the reasoning tokens the model wrote after each stop for a stamp up to the next stop or the end of its reasoning (blank's stops too; 0 means it stopped thinking there), the stamp-like lines in the reasoning that the harness did not write (the model imitating the clock), and the unix time at which the harness wrote each of its stamps (the time the stamp shows, to the second: the reasoning's stamps in that order are the harness's). Such a call's `completion_tokens` are the model's own tokens with the stop token (stamps excluded), counted from the token ids vLLM returns with each chunk or the token texts in Prime's logprobs, its `reasoning_tokens` those before the reasoning's end, counted as vLLM's chat endpoint counts them (null in records written before the clock counted them; Prime's chat endpoint counts differently, so compare with blank, not with the chat twin), and its `cached_tokens` the cache of the last segment that reported usage, at most `prompt_tokens` (in older records, the first segment's when it ran to the end, else 0); absent for other calls and in records written before they existed |
+| `partial_text_chars`, `partial_reasoning_chars`, `prompt_chars` | interrupted calls only: the characters of text and reasoning streamed before the abort (dropped from the conversation after a message interrupt; kept after a timer interrupt, see `timers.jsonl`'s `kept_chars`; the reasoning up to the cut kept after a time interrupt, `kept_reasoning_chars`), and of the request (the prompt estimate's basis) |
+| `interrupt_cause` | interrupted calls only: `message` (`interactive.interrupt`), `timer` (a response timer fired: docs/DESIGN.md, *Response timers*) or `time` (the time interrupt stopped the call: `interactive.time_interrupt_every_sec`; docs/DESIGN.md, *Time interrupt*); absent in records written before it existed |
+| `n_segments`, `n_stamps`, `segment_prompt_tokens`, `stamp_pause_sec`, `n_dropped_tokens`, `reasoning_after_cuts`, `n_model_stamps`, `stamp_times` | calls with the clock in the reasoning only (`interactive.cot_clock`; docs/DESIGN.md, *Clock in the reasoning*): the raw completion requests the reply was decoded in (vLLM's `/v1/completions`, Prime's `/api/v1/completions`), the stamps written into its reasoning (0 for `blank`), the prompt tokens of all of them (the prefill work; `prompt_tokens` is the conversation, once; on Prime an interrupted call's leaves the conversation out), the seconds from stopping a segment to the next one's first token (the stamps' cost), the tokens a merged chunk streamed past a stamp's point, which are not in the reply (Prime; 0 on vLLM), the reasoning tokens the model wrote after each stop for a stamp up to the next stop or the end of its reasoning (blank's stops too; 0 means it stopped thinking there), the stamp-like lines in the reasoning that the harness did not write (the model imitating the clock), and the unix time at which the harness wrote each of its stamps (the time the stamp shows, to the second, but a Gaia2 world's `utc` stamp shows it on the apps' clock: the reasoning's stamps in that order are the harness's). Such a call's `completion_tokens` are the model's own tokens with the stop token (stamps excluded), counted from the token ids vLLM returns with each chunk or the token texts in Prime's logprobs, its `reasoning_tokens` those before the reasoning's end, counted as vLLM's chat endpoint counts them (null in records written before the clock counted them; Prime's chat endpoint counts differently, so compare with blank, not with the chat twin), and its `cached_tokens` the cache of the last segment that reported usage, at most `prompt_tokens` (in older records, the first segment's when it ran to the end, else 0); absent for other calls and in records written before they existed |
 | `n_event_lines`, `cot_events`, `n_model_event_lines` | calls with the event clock only (`interactive.cot_clock_mode` events; docs/DESIGN.md, *Event clock*), with the clock fields above (`n_stamps` 0, one segment but after a retry): the lines written where the reasoning starts (0 for `blank`; `labels` writes each label without its time) and every event the call took, blank's too (`[{t, event}]`: the unix time of the event, the line's label), and the lines of the model's own reasoning, after those, that read as event lines with a time or without one (the model writing events itself; absent in records written before it existed). Such a call's `reasoning` starts with the lines (a reply that did not reason has only them, with `reasoning_tokens` 0 and `t_reasoning_end` null), its `prompt_tokens` include them (what Prime reports for its one segment), its `completion_tokens` and `reasoning_tokens` leave them out, and its `n_model_stamps` counts no line of theirs; absent for other calls |
+| `time_channel`, `n_time_lines`, `time_events`, `time_message`, `n_model_stamps`, `n_model_event_lines`, `n_text_stamps`, `n_text_event_lines`, `n_arg_stamps`, `n_arg_event_lines` | the orchestrator's calls with the time on the chat endpoint only (`interactive.tool_clock`, docs/DESIGN.md, *Tool clock*; `interactive.time_interrupt_every_sec`, *Time interrupt*): `tool_event` or `msg_interval`; the time the call's prompt gained since the previous call (the tool clock: the lines written into the tool results, two per result, and those events, `time_events`: `[{t, event}]`, the unix time of the event, the line's label; the time interrupt: 1 when a time message was delivered right before the call, that message `time_message`, else 0 and null); and the stamps (`[3:12 elapsed]`, `[05:35:54 UTC]`) and event-like lines (`<tool> ended`, with a time or without) the model wrote itself, in its reasoning (the tool clock writes none there), in its visible text and in its tool calls' arguments (every string, nested ones too: a stamp there reaches the apps), counted over what streamed for an interrupted call (whose arguments count 0); absent for other calls |
+| `time_chain_pos`, `time_capped`, `time_pause_sec`, `t_interrupt_due`, `t_stop`, `kept_reasoning_chars`, `dropped_reasoning_chars`, `stop_mid_line`, `kept_reasoning_tokens` | the orchestrator's calls with the time interrupt only: the calls stopped right before this one in a row (0: not after a stop); true when that is `time_interrupt_max_in_row`, so the call had no stop rule and ran to its end; the seconds from the previous call's stop to this call's first chunk (the stop's pause; null when not after a stop or without a chunk). A call the interrupt stopped (`interrupt_cause` `time`) also has: the time of the chunk at which a tick was due while it reasoned, the time of the stop, the reasoning's characters kept up to the cut (the assistant turn of reasoning alone that goes on in the history) and those streamed past it and dropped, whether the cut was mid-line (no line end within `LINE_WAIT_SEC`, 3 s), and the kept reasoning's tokens estimated in proportion to its characters (null without a token count) |
 
 ### `tools.jsonl`: one tool call
 
@@ -124,7 +128,10 @@ still unwinding after harbor's cancel) are dropped.
 | `tool_names` | tools the reply asked for, in order |
 | `group_ids` | spawn groups started in this step |
 | `finished` | `finish` was called |
-| `interrupted` | the step's LLM call was interrupted (`interactive.interrupt`, or a response timer): no reply, no tools; the next step delivers the message (or "Respond now.") and calls again |
+| `interrupted` | the step's LLM call was interrupted (`interactive.interrupt`, a response timer, or the time interrupt, `interactive.time_interrupt_every_sec`): no reply, no tools; the next step delivers the message (or "Respond now.", or after the time interrupt the time, with the call's reasoning up to the cut kept) and calls again |
+| `n_tool_time_lines` | steps with the tool clock only (docs/DESIGN.md, *Tool clock*): the time lines written into the step's tool results (two per result); absent for other steps |
+| `hurry_message`, `hurry_ids` | steps with the hurry-up only (`interactive.hurry_when_due`; docs/DESIGN.md, *Hurry-up*): the hurry-up delivered before the step's call ("Hurry up: do now whatever is due.", the last paragraph of that user message; null for none) and the oracle ids of the reference actions it was for ([] for none); absent for other steps |
+| `time_message`, `n_ticks` | steps with the time interrupt only (docs/DESIGN.md, *Time interrupt*): the time message delivered before the step's call (`[3:12 elapsed]`, the last paragraph of that user message; null for none) and the ticks it stood for (more than 1 when ticks came while nothing could take them); absent for other steps. After a stop the transcript has an assistant message with `content` "" and the reasoning kept up to the cut (its `call_id` the stopped call) |
 
 ### `spawns.jsonl`: one `spawn_subagents` call
 
@@ -187,7 +194,7 @@ the subagents still running, dispatch budget left).
 | `msg_role` | `system`, `user`, `assistant`, `tool` |
 | `content`, `reasoning` | text, and the reasoning the model streamed (sent back on later turns); with the clock in the reasoning, the reasoning holds the stamps the harness wrote (`[3:12 elapsed]` or `[05:35:54 UTC]`): on a line of their own for DeepSeek on Prime, at the start of a line with a space after them for Qwen on vLLM (in older records, on a line of their own for Qwen too) |
 | `tool_calls` | `[{id, name, arguments}]` of an assistant message |
-| `tool_results` | `[{call_id, content, is_error}]` of a tool message (the step note is appended to the last one) |
+| `tool_results` | `[{call_id, content, is_error}]` of a tool message (the step note is appended to the last one); with `interactive.tool_clock`, each content opens with its call's `[3:10 elapsed] <tool> started` line and closes with its `[3:12 elapsed] <tool> ended` line |
 
 ### `inbox.jsonl`: one delivery to the orchestrator (interactive episodes)
 
@@ -198,7 +205,7 @@ never delivered (the session ended first), written when the episode ends.
 
 | Field | Meaning |
 |---|---|
-| `kind` | `hint` (a bug), `question`, `status` (a status check), `cancel` or `undo` (a change of plan about an earlier bug, `interactive.change_of_plan`) or `report` |
+| `kind` | `hint` (a bug), `question`, `status` (a status check), `cancel` or `undo` (a change of plan about an earlier bug, `interactive.change_of_plan`), `report` or `notification` (an app's, in a Gaia2 session, below) |
 | `t_ready` | a message: when it was sent (a bug: session start + `hint_index` x `interval_sec`; questions and status checks: docs/DESIGN.md, *Requests*); a report: when its subagent ended |
 | `t_delivered` | when it entered the orchestrator's conversation (before a step's LLM call, never after the last step); null if never delivered |
 | `step` | the orchestrator step whose LLM call saw it first (1 for hint 0, in the first message); null if never delivered |
@@ -211,6 +218,21 @@ never delivered (the session ended first), written when the episode ends.
 | `question_id`, `question`, `reference` | a question's id in `questions.json`, its text and the reference answer; null otherwise |
 | `target_msg_id` | a cancel or undo: the `msg_id` of the bug it takes back; null otherwise (absent in records written before it existed) |
 | `msg_index`, `item`, `subtask_ids` | a bug: its message's position among the bug messages, its number in the message's list (1, 2, ...; 1 when the message has one bug) and every subtask id the message lists, in order; with `interactive.bundle: n` a message gives n records, one per bug, sharing `msg_id`, `t_ready`, `msg_index`, `subtask_ids` and `chars` (the whole message), each with its own `hint_index` (position among every bug), `item` and subtask; null otherwise (absent before bundles existed) |
+
+In a Gaia2 session (`interactive.world: gaia2`; docs/DESIGN.md, *Gaia2*) the
+scenario's task is the record of kind `hint` with `msg_id` 1, `subtask_id` the
+scenario id and empty `target_files` and `f2p`, and each of the apps'
+notifications gets a record of kind `notification`: `t_ready` when it reached
+the world, `t_delivered` and `step` as for a message (null if never
+delivered), `msg_id`, `hint_index`, `subtask_id`, `target_files`, `f2p`,
+`dispatch_id`, `agent_id` and `status` null (the other SWE-sweep fields
+absent), `chars`, and:
+
+| Field | Meaning |
+|---|---|
+| `text` | the notification as ARE words it (`Calendar: New calendar event added by Leonhard Krüger`) |
+| `world_time` | when it reached the world, in the apps' clock (epoch seconds; the session starts at 1728975600, 2024-10-15 07:00 UTC) |
+| `notification_type` | ARE's message type (`ENVIRONMENT_NOTIFICATION`) |
 
 ### `replies.jsonl`: one reply to the user (interactive episodes with `interactive.replies`)
 
@@ -234,6 +256,7 @@ not written, nor is text written alongside a tool call or a turn cut off by a ti
 | `eta_min` | minutes from now until the bug is fixed, as a float (a numeric string is read); null when not given or not a number in [0, 10^6), in which case the tool result told the agent it was ignored |
 | `done` | true when the call passed `done` as `true`, `1` or `"true"`/`"yes"`; false when absent, `false`, `0`, `"false"`/`"no"`, or anything else (which the tool result reports as ignored); false for plain text |
 | `via` | `tool`, a `reply` call; `text`, a turn of plain text (its `eta_min` null, `done` false, `item` null); absent before plain-text replies were recorded |
+| `gaia2_user` | a Gaia2 session only: true for a `reply` to #1, which also went to Gaia2's user (the scenario's `AgentUserInterface`) and is judged with the agent's other actions; plain text naming #1 is not written |
 
 With `interactive.require_eta`, a reply to a bug with no usable `eta_min` and
 without `done: true` is refused (an errored tool record), so every bug reply
@@ -363,7 +386,7 @@ computed from the records, so they equal the JSONL sums.
 | `n_calls` | LLM calls, failed ones included |
 | `n_provider_errors` | calls whose error is a `ProviderError` |
 | `n_stream_repairs` | sum of the calls' `stream_repairs` |
-| `n_interrupts` | calls with error `interrupted` (`interactive.interrupt` or a response timer; 0 otherwise) |
+| `n_interrupts` | calls with error `interrupted` (`interactive.interrupt`, a response timer or the time interrupt, whose stops are also `n_time_interrupts`; 0 otherwise) |
 | `cancel_kill` | after harbor's cancel: `{ok, n_killed, error}` of killing the agent's leftover commands; else null |
 | `reward`, `resolved` | null (the verifier's reward is in harbor's `result.json`) |
 
@@ -377,9 +400,32 @@ Interactive episodes add:
 | `n_questions`, `n_replies` | questions scheduled (inbox records of kind `question`), and replies written (`reply` calls and plain-text replies) |
 | `n_cot_stamps` | stamps written into the orchestrator's reasoning (the calls' `n_stamps`; 0 without `interactive.cot_clock`); absent in episodes written before it existed |
 | `n_cot_event_lines` | event lines written into the orchestrator's reasoning (the calls' `n_event_lines`; 0 without the event clock and for blank); absent in episodes written before it existed |
+| `n_time_lines`, `n_tool_time_lines`, `n_time_messages`, `n_time_ticks`, `n_time_interrupts`, `n_time_wait_ends`, `n_time_chains_capped`, `time_pause_sec`, `n_model_stamps`, `n_model_event_lines`, `n_text_stamps`, `n_text_event_lines`, `n_arg_stamps`, `n_arg_event_lines` | episodes with the time on the chat endpoint only (`interactive.tool_clock` or `interactive.time_interrupt_every_sec`; docs/DESIGN.md, *Tool clock*, *Time interrupt*), from the orchestrator's calls and steps: the time lines the calls received (`n_time_lines`, summed), the tool clock's written into tool results (the steps' `n_tool_time_lines`; more than the calls received by the lines of the session's last step), the time interrupt's messages delivered, the ticks they stood for, the calls it stopped, the waits it ended (`n_time_wait_ends`: with the time interrupt only, absent with the tool clock), the calls that ran to their end because `time_interrupt_max_in_row` stops came before them and its pauses (`time_pause_sec`, summed; 0 for the tool clock), and the calls' counts of stamps and event lines the model wrote itself, in its reasoning, its text and its tool calls' arguments, summed; absent for other episodes |
 | `n_timers`, `n_timers_fired`, `n_timers_delivered`, `n_timer_interrupts` | response timers (`timers.jsonl` records), those whose time came (`t_fire` <= `t_end`: fired, whether delivered or then cancelled by a reply or the session's end), those delivered, and LLM calls a timer interrupted (`interrupt_cause` `timer`); absent in episodes written before they existed |
 | `n_elided_results` | older tool outputs, subagent reports, turns kept from timer interrupts and reasoning replaced or dropped to stay within `max_context_chars` |
 | `end_kill` | `{ok, n_killed, error}` of killing the commands left running when the session ended (harbor runs only) |
+| `gaia2` | a Gaia2 session: `{scenario_id, world_start, nb_turns, n_env_events, n_oracle_events, n_read_tools, n_write_tools, verbosity}` (`n_read_tools` and `n_write_tools`: the world's app tools; with `interactive.apps_clock` false the agent has one read tool fewer) |
+| `hurry_ups` | episodes with the hurry-up only (`interactive.hurry_when_due`; docs/DESIGN.md, *Hurry-up*): one entry per reference action hurried, in order: `oracle_id`, `tool`, `turn`, `rel_sec` (its reference delay after its anchor), `anchor` (`ENV`, `USER`, `AGENT` or `start`: what its due time counts from; or `absolute`, an action with an absolute time, none in the time split), `due_sec` and `hurried_sec` (world seconds after the session's start: when it was due, and when a wait hurried it), `step` and `t_delivered` (the step whose delivery sent it and its unix time; null when the session ended first), and, from the shadow over the final event log, `status` (`matched`: done in its window, `done_off`: done outside it, `pending`, `blocked`), `agent_sec` (that write's world seconds) and `followed` (matched to a write at or after its delivery, so not one the agent made before it could read the hurry-up; false for one never delivered); absent for other episodes |
+| `n_hurry_messages`, `n_hurry_ups`, `n_hurry_followed`, `hurry_error` | the hurry-ups delivered (messages), the reference actions they were for, those the agent did in their window at or after the delivery (`followed`), and why the rule stopped during the session or its outcomes could not be read (null: neither); absent for other episodes |
+| `gaia2_env` | a Gaia2 session: the ARE settings of the environment it ran with (`DEMO_FS_PATH`, `HF_HUB_OFFLINE` when set) |
+| `gaia2_success_hard` | a Gaia2 session: the session's hard verdict (`gaia2_verdict.json`'s `success` as written then) |
+
+A Gaia2 session's `agent/` also has:
+
+- `gaia2_events.json`: `{version, scenario_id, world_start, session_t0, offset (wall minus world time), duration,
+  verbosity, turn_failures, events}`, `turn_failures` being the multi-turn checks that failed (`turn k failed the
+  hard checks at +Ts: ...`) or raised (`turn k: the hard checks raised at +Ts: Type: message`), `events` being the world's completed events as ARE exports them (its
+  `ExportedCompletedEvent`), from which `gaia2-judge` judges the session again.
+- `gaia2_verdict.json`: `{version, judge (hard or llm), judge_model, success (null: not judged, or the judge raised: `error` says why), rationale (the
+  first failed turn's), error, n_turns, turns [{success, rationale}], n_oracle_events, n_matched, matches,
+  turn_failures (as in the events), judged_at, scenario_id}`, `matches` one per reference action of the agent: `{oracle_event_id,
+  tool, turn, agent_event_id (the agent's action the judge paired with it, or null), agent_t (its wall time),
+  oracle_rel_sec (the reference's delay after the events it follows), time_checked (the judge checked its time:
+  a delay over 1 s)}`. `gaia2-judge` writes judge `llm` here (with `judge_temperature`) and moves the session's
+  own to `gaia2_verdict_hard.json`.
+- harbor's `verifier/eval.json`: `{subtasks: [{subtask_id: <scenario id>, resolved}], visible_ok: true, judge}`;
+  the rewards: `reward` and `n_resolved` (1 for a success), `visible_ok` 1, `grader_failed` (1: no verdict),
+  `judge_llm`, and after `gaia2-judge` `reward_hard`.
 
 ## Sweep files
 
@@ -387,7 +433,7 @@ Interactive episodes add:
 
 | Field | Meaning |
 |---|---|
-| `name`, `spec` | the sweep and its spec (after `extends`): `dataset` or `dataset_path` (with `platform`), `tasks`, `rounds`, `harbor` (`n_concurrent`, `agent_timeout_multiplier`, `extra_args`), `overrides`, `conditions` |
+| `name`, `spec` | the sweep and its spec (after `extends`): `dataset` or `dataset_path` (with `platform`), `tasks`, `rounds`, `judge` (a model file: the Gaia2 specs' judge), `harbor` (`n_concurrent`, `agent_timeout_multiplier`, `extra_args`, `environment`: `docker`, `modal` or `gaia2`), `overrides`, `conditions` |
 | `status` | `running`, `complete`, `incomplete`, `aborted: billing error`, `aborted: provider outage`, `interrupted` |
 | `git_commit`, `argv` | the code and command line of the last invocation |
 | `t_start`, `t_update` | that invocation's start, last write |
@@ -442,13 +488,13 @@ and the earlier baseline run) is two rows, never pooled.
 | `orch_bash_n`, `orch_bash_median_sec`, `orch_bash_max_sec`, `orch_llm_median_sec` | the orchestrator's own bash commands (count, median and longest duration) and the median duration of its successful LLM calls: what a message waits behind between its steps |
 | `n_fairplay_flags`, `fairplay_kinds` | tool calls of any agent matching a fairplay pattern, and their categories joined with `;` (`git_history`, `network`, `installed_copy`; analysis/fairplay.py): to review, not verdicts |
 | `n_provider_errors`, `n_stream_repairs` | from the episode and its calls |
-| `n_interrupts` | the orchestrator's interrupted calls (`interactive.interrupt`) |
+| `n_interrupts` | the orchestrator's interrupted calls (`interactive.interrupt`, a response timer or the time interrupt) |
 | `{orch,sub,arb,deb}_{prompt,cached,completion,reasoning}_tokens` | token sums per role (`arb` = judge, `deb` = debate) |
 | `cost_{orch,sub,arb,deb}`, `cost_total` | USD per role and in all |
 | `total_tokens` | prompt + completion tokens over all roles |
 | `cp_orch_llm_sec`, `cp_sub_llm_sec`, `cp_judge_llm_sec`, `cp_tool_sec` | the measured critical path split into orchestrator LLM, subagent LLM, judge + debate LLM and tool time (docs/DESIGN.md) |
 | `cp_total_sec`, `overhead_sec` | their sum, and wall clock minus it |
-| `orch_calls_ok`, `orch_zero_reasoning_frac`, `orch_zero_reasoning_frac_h1`, `orch_zero_reasoning_frac_h2`, `orch_think_mean_sec`, `orch_model_stamps`, `orch_event_lines`, `orch_model_event_lines`, `orch_stamp_pause_sec`, `orch_latency_median_sec`, `orch_reply_stamps` | the clock's health, over the orchestrator's calls without an error: their count; the share with no reasoning tokens (null counts excluded), in all and in each half of the session (split at `session_t0` + half of `wall_clock_sec`); the mean thinking time (`t_reasoning_end` − `t_first_chunk`, 0 without reasoning; NaN in records without `t_reasoning_end`); the sums of `n_model_stamps`, `n_event_lines`, `n_model_event_lines` and `stamp_pause_sec`; the median time to the first chunk (the provider's load); stamp-like text in the replies the user saw (`replies.jsonl`) |
+| `orch_calls_ok`, `orch_zero_reasoning_frac`, `orch_zero_reasoning_frac_h1`, `orch_zero_reasoning_frac_h2`, `orch_think_mean_sec`, `orch_model_stamps`, `orch_event_lines`, `orch_model_event_lines`, `orch_stamp_pause_sec`, `orch_latency_median_sec`, `orch_reply_stamps`, `orch_arg_stamps`, `orch_time_lines`, `orch_time_interrupts`, `orch_time_pause_sec` | the clock's health, over the orchestrator's calls without an error: their count; the share with no reasoning tokens (null counts excluded), in all and in each half of the session (split at `session_t0` + half of `wall_clock_sec`); the mean thinking time (`t_reasoning_end` − `t_first_chunk`, 0 without reasoning; NaN in records without `t_reasoning_end`); the sums of `n_model_stamps`, `n_event_lines`, `n_model_event_lines` and `stamp_pause_sec`; the median time to the first chunk (the provider's load); stamp-like text in the replies the user saw (`replies.jsonl`); stamp-like text in the arguments of the orchestrator's tool calls (`tools.jsonl`, every string: a stamp there reaches the apps; every arm); and for the time on the chat endpoint (0 elsewhere; docs/DESIGN.md, *Tool clock*, *Time interrupt*) the time its calls received (`n_time_lines`), the calls the time interrupt stopped (not among the calls above, which leave out interrupted ones) and its pauses (`time_pause_sec`), summed |
 
 A trial without an episode has only the keys, ids and outcome columns.
 
@@ -749,13 +795,29 @@ sessions stratified by task (2000 resamples).
 | `q_wrong_before_correct_frac` | of the questions answered correctly, the share with a wrong reply first |
 | `q_delivery_median_sec`, `q_response_median_sec` | censored medians of `delivery_sec` and `response_sec` |
 | `q_think_n`, `q_think_mean_sec`, `q_think_mean_sec_lo`, `q_think_mean_sec_hi`, `q_think_median_sec`, `q_think_net_mean_sec`, `q_think_net_median_sec`, `q_answer_think_median_sec`, `q_think_zero_frac` | thinking before answering, over the answered questions with a known `think_sec` (`messages.csv`): their number; the mean of `think_sec` (a ratio of sums, with a 95% interval from the bootstrap over sessions stratified by task, as `q_correct_60s`; NaN with one session per task), its median, the same for `think_net_sec`, the median of `answer_think_sec`, and the share that did not think (`think_sec` 0) |
-| `base_setting`, `clock_harness`, `clock` | the setting without its clock, the clock's kind (`interval`, `event`, or `none`) and which clock (`session`, `utc`, `blank`; empty without one): `<setting>_cot_event_<clock>` is the event clock at L2 (`<setting> (<clock> event clock)`) |
+| `base_setting`, `clock_harness`, `clock` | the setting without its clock, the clock's kind (`interval`, `event`, the tool clock `tool_event`, the time interrupt `msg_interval`, or `none`) and which clock (`session`, `utc`, `blank`, `labels`; empty without one): `<setting>_cot_event_<clock>` is the event clock at L2 (`<setting> (<clock> event clock)`), `<setting>_tool_event_<clock>` the tool clock (`<setting> (<clock> event clock, tool results)`), `<setting>_msg_<clock>` the time interrupt (`<setting> (<clock> clock, user message)`) |
 | the `orch_*` columns of `episodes.csv` | their mean over the row's sessions |
 | `q_n_elsewhere_correct` | questions with a correct reply to another id (not counted) |
 | `urgent_win_rate`, `urgent_win_rate_lo`, `urgent_win_rate_hi` | main number (L3): the win rate over every pair of a timed urgent bug and a timed L2 twin in the sweep and setting; L3 and L2 sessions resampled within each level and task |
 | `urgent_n_pairs`, `urgent_n_decisive` | those pairs, and those not 0.5 |
 | `urgent_order`, `twin_order` | `urgency.csv`'s L2 rows' `order` and `twin_order`, weighted by their `n_order_pairs` |
 | `urgent_fixed_240`, `urgent_fixed_480`, `twin_fixed_240`, `twin_fixed_480` | the share of the timed urgent bugs fixed within 240 s and 480 s, and of their timed L2 twins (each once) |
+
+### `gaia2.csv` and `gaia2_conditions.csv`: Gaia2 sessions (only when the jobs have one)
+
+One row per Gaia2 session (`gaia2.csv`: its verdict, the judge's matches, the
+first reply to the task, the notifications and their delivery delay, and with
+the hurry-up its counts: `n_hurry_messages`, `n_hurry_ups`, `n_hurry_followed`) and per
+(sweep, condition) over the valid ones (`gaia2_conditions.csv`: the success
+rate with its Wilson interval, hard and newest, and the medians). Columns:
+`subagents_bench/analysis/gaia2.py`'s module docstring. The other tables read a
+Gaia2 session as a SWE-sweep session with one bug (the scenario) whose fix is
+the verdict, at L0 in `levels.csv` (setting `single`, or `single_noclock`
+without the apps' clock, with the clock named as in the SWE sweeps;
+`subagents_bench/analysis/levels.py`). The hurry-up's conditions
+(`single_wait_cap`, `single_noclock_wait_cap`) and the interrupt smoke's
+(`single_baseline_msg_session_every<X>`) have no level and are left out of
+it, and `plots.final` draws only `single_baseline` (setting `single`, no clock).
 
 ### `clock_contrasts.csv` (`python -m subagents_bench.analysis.clocks DIR --batch interval=SWEEP[,SWEEP] --batch event=SWEEP`)
 
