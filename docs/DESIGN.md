@@ -643,15 +643,17 @@ decoding path (the chat endpoint against raw completions). Records and columns: 
 **Time interrupt.** `interactive.time_interrupt_every_sec` (X) sends the time since the session started as a user
 message every X seconds of session time, on the chat endpoint (`config.time_channel` `msg_interval`;
 `subagents_bench/time_interrupt.py`). The ticks come at t0 + X, t0 + 2X, ... (`Ticks`), whatever the agent is doing:
-- the model is reasoning: the call is stopped at the first line end of its reasoning at or after the chunk at which
-  the tick came due, or mid-line `LINE_WAIT_SEC` (3 s) later (`TimeStop`, the call's `stop_rule`, checked on every
-  stream chunk in `ChatClient._attempt`). What the chunk streamed past the cut is dropped. The reasoning up to the cut
-  is kept as an assistant turn of reasoning alone (content "", `reasoning_content` the partial), the next step
-  delivers "[3:12 elapsed]", and the model goes on in a new call;
+- the model is reasoning, or its call has not streamed yet: the call is stopped at the first line end of its reasoning
+  at or after the chunk at which the tick came due (a tick that came before the first chunk is due at the first chunk
+  that carries reasoning, since it stays due until a delivery sends it), or mid-line `LINE_WAIT_SEC` (3 s) later
+  (`TimeStop`, the call's `stop_rule`, checked on every stream chunk in `ChatClient._attempt`). What the chunk
+  streamed past the cut is dropped. The reasoning up to the cut is kept as an assistant turn of reasoning alone
+  (content "", `reasoning_content` the partial), the next step delivers "[3:12 elapsed]", and the model goes on in a
+  new call;
 - the model is waiting (the `wait` tool or the wait after a reply without a tool call): the wait ends (`_wait` returns
   `time`), and the next step delivers the time;
-- otherwise (a tool running, the reply's text or tool call already streaming, the call before its first chunk) the
-  time goes with the next delivery.
+- otherwise (a tool running, the reply's text or tool call already streaming, a call that streams no reasoning) the
+  time goes with the next delivery, and a wait that starts while a tick is due ends at once.
 The time is the last paragraph of the delivered user message, after the notifications delivered with it, and shows
 when it is sent; ticks that came since the last one go as one message. A call is never stopped once its text or a
 tool call has started, nor one that streamed no reasoning, and after `time_interrupt_max_in_row` (5) stops in a row
