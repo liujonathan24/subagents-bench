@@ -12,7 +12,7 @@ import yaml
 
 from . import fixtimes, sweep
 from .gaia2 import tasks as gaia2_tasks
-from .config import ConfigError, load_config, load_dotenv
+from .config import ConfigError, load_config, load_dotenv, load_model
 
 
 def _rounds(text: str) -> list[int]:
@@ -78,6 +78,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("gaia2-judge", help="judge a Gaia2 sweep's finished trials again with Gaia2's LLM judge")
     _spec(p)
     p.add_argument("--force", action="store_true", help="judge again trials this model already judged")
+    p.add_argument("--judge-model", metavar="FILE",
+                   help="judge with this model file (default: the spec's judge, else the writer model)")
     return parser
 
 
@@ -101,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         spec = sweep.load_spec(args.spec, model=args.model)
         jobs = sweep.plan(spec, args.only, args.rounds, args.job) if args.cmd == "sweep" else []
+        judge = load_model(sweep.model_file(args.judge_model, spec.root)) \
+            if getattr(args, "judge_model", None) else None
     except (ConfigError, OSError, yaml.YAMLError) as e:
         print(f"[FAIL] {e}", file=sys.stderr)
         return 2
@@ -118,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "grade-answers":
             return sweep.grade_answers(spec, force=args.force)
         if args.cmd == "gaia2-judge":
-            return sweep.gaia2_judge(spec, force=args.force)
+            return sweep.gaia2_judge(spec, force=args.force, judge_model=judge)
         if args.cmd == "fix-times":
             if args.concurrency < 1:
                 print("[FAIL] --concurrency must be at least 1", file=sys.stderr)

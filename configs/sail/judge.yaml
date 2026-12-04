@@ -1,0 +1,14 @@
+# The judge model of Gaia2's LLM checks (`subagents-bench gaia2-judge`; the Gaia2 specs' `judge`): the cheapest model on
+# Sail's balanced tier, from api.sailresearch.com/v1/models on 2026-12-04. Gaia2's own judge model is
+# Llama-3.3-70B-Instruct; this one is checked against it (docs/DESIGN.md, *Gaia2*). gaia2-judge sets temperature 0.
+# Balanced, not flex: flex is background-only and may queue the first call of a run for up to an hour.
+model: deepseek-ai/DeepSeek-V4-Flash-0731
+provider: sail                   # SAIL_API_KEY
+completion_window: balanced
+temperature: 0.0
+max_output_tokens: 8192
+request_timeout_sec: 900         # balanced may queue a run's first call for up to 5 minutes
+retry_budget_sec: 1800
+price_in: 0.07                   # USD per 1M tokens, Sail balanced tier
+price_cache_read: 0.02
+price_out: 0.14

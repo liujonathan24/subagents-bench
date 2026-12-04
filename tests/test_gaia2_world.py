@@ -346,3 +346,53 @@ def test_a_notification_on_its_way_is_never_idle_and_stop_keeps_the_last():
         w.stop()
     assert [n.text for n in w.notes[-2:]] == ["Emails: queued", "Emails: last"]
     assert not any(m.message_type.value not in NOT_NOTES for m in w.env.notification_system.message_queue.list_view())
+
+
+def test_gaia2_judge_uses_the_judge_model_then_the_specs_judge_then_the_writer(email_scenario, tmp_path, monkeypatch):
+    """``gaia2-judge --judge-model`` judges with that model, else with the spec's ``judge`` (a model file, loaded
+    with the spec), else with the writer model; always at temperature 0, and the verdict names the model."""
+    sj, exported = email_scenario
+    (tmp_path / "tasks").symlink_to(TASKS, target_is_directory=True)
+    trial = tmp_path / "jobs" / "g__r1__single_baseline" / f"gaia2-time__{EMAIL}__abc"
+    (trial / "agent").mkdir(parents=True)
+    (trial / "config.json").write_text(json.dumps({"task": {"path": f"tasks/gaia2-time__{EMAIL}"}}))
+    (trial / "result.json").write_text(json.dumps({"verifier_result": {"rewards": {"reward": 0.0}}}))
+    (trial / "agent" / "gaia2_events.json").write_text(json.dumps(exported))
+    (trial / "agent" / "gaia2_verdict.json").write_text(json.dumps(
+        {"version": 1, "judge": "hard", "judge_model": None, "success": False, "error": None,
+         "scenario_id": exported["scenario_id"]}))
+    spec = sweep.Spec(name="g", root=tmp_path, dataset=None, dataset_path=tmp_path / "tasks", platform=None,
+                      tasks=[f"gaia2-time__{EMAIL}"], rounds=1, order_seed=0, n_concurrent=1, timeout_multiplier=1.0,
+                      extra_args=[], jobs_dir=tmp_path / "jobs", configs={}, raw={}, environment="gaia2",
+                      writer=ModelConfig("writer/model"))
+    used: list[ModelConfig] = []
+
+    def make(model):
+        used.append(model)
+        return Engine(None)
+
+    monkeypatch.setattr(sweep, "ChatClient", make)
+    assert sweep.gaia2_judge(spec) == 0 and used[-1].model == "writer/model"
+    spec.judge = ModelConfig("spec/judge", provider="sail", completion_window="flex", temperature=0.7)
+    assert sweep.gaia2_judge(spec, force=True) == 0
+    assert (used[-1].model, used[-1].provider, used[-1].completion_window, used[-1].temperature) == \
+        ("spec/judge", "sail", "flex", 0.0)
+    assert sweep.gaia2_judge(spec) == 0 and len(used) == 3  # already judged by this model: no call (a client is made)
+    assert sweep.gaia2_judge(spec, judge_model=ModelConfig("cli/judge")) == 0 and used[-1].model == "cli/judge"
+    v = json.loads((trial / "agent" / "gaia2_verdict.json").read_text())
+    assert (v["judge"], v["judge_model"], v["judge_temperature"]) == ("llm", "cli/judge", 0.0)
+
+
+def test_a_specs_judge_is_a_checked_model_file(tmp_path):
+    """The spec's ``judge`` names a model file under the repo; a bad one fails at load, as a condition would."""
+    from subagents_bench.config import ConfigError, load_model
+    good, bad = tmp_path / "judge.yaml", tmp_path / "bad.yaml"
+    good.write_text("model: some/judge\nprovider: sail\ncompletion_window: flex\n")
+    bad.write_text("model: some/judge\nprovider: nowhere\n")
+    m = load_model(good)
+    assert (m.model, m.provider, m.completion_window) == ("some/judge", "sail", "flex")
+    with pytest.raises(ConfigError, match="provider"):
+        load_model(bad)
+    with pytest.raises(ConfigError, match="missing.yaml"):
+        load_model(tmp_path / "missing.yaml")
+    assert sweep.model_file("judge.yaml", tmp_path) == good.resolve()

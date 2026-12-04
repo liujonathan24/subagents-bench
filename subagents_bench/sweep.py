@@ -37,7 +37,7 @@ from typing import IO, Any, Callable
 
 import yaml
 
-from .config import ConfigError, ExperimentConfig, ModelConfig, cot_clock_problems, from_dict
+from .config import ConfigError, ExperimentConfig, ModelConfig, cot_clock_problems, from_dict, load_model
 from .cot_clock import CotClock, prompt_parity
 from .hints import (ANSWERS_VERSION, GENERATED, HINTS_DIR_ENV, HintError, fetch_source, generate_questions, generate_reports,
                     grade_replies, load_questions, load_reports, load_subtasks, n_slots, schedule, write_questions,
@@ -47,7 +47,7 @@ from .records import git_commit
 
 AGENT = "subagents_bench.harness.harbor_agent:OrchestratorAgent"
 SPEC_KEYS = {"extends", "name", "base", "dataset", "dataset_path", "platform", "tasks", "rounds", "order_seed",
-             "harbor", "overrides", "conditions", "jobs_dir"}
+             "harbor", "overrides", "conditions", "jobs_dir", "judge"}
 HARBOR_KEYS = {"n_concurrent", "agent_timeout_multiplier", "extra_args", "environment"}
 # where harbor runs the tasks (`harbor.environment`): the local Docker, Modal sandboxes, or none: gaia2 runs each
 # scenario's world in harbor's process (subagents_bench.harness.gaia2: no container, our verifier)
@@ -87,6 +87,7 @@ class Spec:
     model: Path | None = None  # `--model`: the file whose model replaced every condition's orchestrator
     hints: Path | None = None  # the hints dir; under `--model`, the sweep's own (hints_dir)
     writer: ModelConfig | None = None  # writes reports and questions, judges answers (writer_model)
+    judge: ModelConfig | None = None  # Gaia2: the model gaia2-judge judges with (the spec's judge: a model file)
 
 
 def deep_merge(base: Any, over: Any) -> Any:
@@ -123,6 +124,15 @@ def _read_spec(path: Path, root: Path) -> dict[str, Any]:
     return out
 
 
+def model_file(path: str | os.PathLike, root: Path) -> Path:
+    """A model file named on the command line (``--model``, ``--judge-model``): as given, else under the repo's root
+    (as for the spec in scripts/run_experiment.sh)."""
+    p = Path(path)
+    if not p.is_absolute() and not p.exists():
+        p = root / p
+    return p.resolve()
+
+
 def load_spec(path: str | os.PathLike, model: str | os.PathLike | None = None) -> Spec:
     """Read and check a sweep spec; every condition must load as an ExperimentConfig. ``model``
     (``--model``, a model config like configs/prime/models/*.yaml) replaces every condition's
@@ -137,10 +147,7 @@ def load_spec(path: str | os.PathLike, model: str | os.PathLike | None = None) -
         raise ConfigError(f"{path}: unknown key(s): {', '.join(unknown)}")
     orchestrator, model_path = None, None
     if model is not None:
-        model_path = Path(model)
-        if not model_path.is_absolute() and not model_path.exists():
-            model_path = root / model_path  # as for the spec in scripts/run_experiment.sh
-        model_path = model_path.resolve()
+        model_path = model_file(model, root)
         try:
             orchestrator = _yaml(model_path)
         except OSError as e:
@@ -168,6 +175,10 @@ def load_spec(path: str | os.PathLike, model: str | os.PathLike | None = None) -
         raise ConfigError(f"{path}: platform must be a string like linux/amd64 and needs dataset_path (images built here)")
     if not (isinstance(extra_args, list) and all(isinstance(a, str) for a in extra_args)):
         raise ConfigError(f"{path}: harbor.extra_args must be a list of strings")
+    if raw.get("judge") is not None:
+        if not isinstance(raw["judge"], str):
+            raise ConfigError(f"{path}: judge must be a model file under the repo, like configs/sail/judge.yaml")
+        spec.judge = load_model(root / raw["judge"])
     spec.environment = harbor.get("environment", "docker")
     if spec.environment not in ENVIRONMENTS:
         raise ConfigError(f"{path}: harbor.environment must be one of {', '.join(ENVIRONMENTS)}")
@@ -926,9 +937,10 @@ def gaia2_ready(spec: Spec) -> tuple[bool, str]:
     return True, f"ARE imports; Files data at {fs}"
 
 
-def gaia2_judge(spec: Spec, force: bool = False) -> int:
-    """Judge every finished Gaia2 trial of the sweep again with Gaia2's official judge (its LLM checks on; the
-    writer model at temperature 0; :func:`subagents_bench.gaia2.judge.judge_events`) from its ``gaia2_events.json``.
+def gaia2_judge(spec: Spec, force: bool = False, judge_model: ModelConfig | None = None) -> int:
+    """Judge every finished Gaia2 trial of the sweep again with Gaia2's official judge (its LLM checks on;
+    :func:`subagents_bench.gaia2.judge.judge_events`) from its ``gaia2_events.json``, with ``judge_model``
+    (``--judge-model``), else the spec's ``judge``, else the writer model, at temperature 0.
     The session's own verdict (the hard checks) is kept as ``gaia2_verdict_hard.json``; the new one becomes
     ``gaia2_verdict.json`` and the trial's rewards (``result.json``, ``verifier/eval.json``), with the hard reward as
     ``reward_hard``. A trial already judged by this model is skipped unless ``force``; one whose judging fails keeps
@@ -937,7 +949,7 @@ def gaia2_judge(spec: Spec, force: bool = False) -> int:
                               llm_judge_config, rewards as gaia2_rewards)
     from .gaia2.tasks import load_scenario_json, use_local_filesystem
     from .harness.harbor_agent import task_path
-    judge = dataclasses.replace(writer_model(spec), temperature=0.0)
+    judge = dataclasses.replace(judge_model or spec.judge or writer_model(spec), temperature=0.0)
     client, failed, n = ChatClient(judge), 0, 0
     try:
         for agent in sorted(spec.jobs_dir.glob(f"*/*/agent/{EVENTS_FILE}")):

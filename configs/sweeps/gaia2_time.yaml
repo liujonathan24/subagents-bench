@@ -17,13 +17,15 @@
 #   scripts/get_gaia2.sh                        # the tasks and the Files app's data, next to the repository
 #   .venv/bin/subagents-bench preflight configs/sweeps/gaia2_time.yaml --oracle
 #   scripts/run_experiment.sh configs/sweeps/gaia2_time.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+#   .venv/bin/subagents-bench gaia2-judge configs/sweeps/gaia2_time.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
 #   scripts/analyze.sh jobs/gaia2_time-deepseek-v4.1-flash-1017
 # The session writes the verdict of Gaia2's judge without its LLM checks (the reward). gaia2-judge adds the LLM
-# checks with the sweep's writer model; Gaia2's own judge model is Llama-3.3-70B-Instruct, and DeepSeek-V4.1-Flash in
-# its place fails some of the reference's own messages to the user, so use that verdict only with a judge model that
-# passes them (docs/DESIGN.md, *Gaia2*).
+# checks of the text the agent wrote with the judge below (the cheapest model on Sail's balanced tier; Gaia2's own
+# judge model is Llama-3.3-70B-Instruct) and makes that verdict the reward (docs/DESIGN.md, *Gaia2*). Only the judge
+# runs on Sail: the agent runs on the model given with --model (DeepSeek-V4.1-Flash on Prime).
 # The experiment, the clock in the reasoning on these sessions, is gaia2_time_cot.yaml.
 name: gaia2_time
+judge: configs/sail/judge.yaml
 base: configs/sail/base.yaml
 dataset_path: ../gaia2-time/tasks
 tasks: [  # the 160 scenarios less the 4 whose reference actions fail ARE's own judge (gaia2.tasks.ORACLE_FAILS)

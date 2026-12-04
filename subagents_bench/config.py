@@ -270,6 +270,20 @@ def from_dict(raw: Any) -> ExperimentConfig:
     return cfg
 
 
+def load_model(path: str | Path) -> ModelConfig:
+    """A model config file (configs/prime/models/*.yaml, configs/sail/judge.yaml) as a checked ModelConfig."""
+    try:
+        raw = yaml.safe_load(Path(path).read_text())
+    except (OSError, yaml.YAMLError) as e:
+        raise ConfigError(f"{path}: {e}") from None
+    try:
+        m = _build(ModelConfig, raw, "")
+        _check_model("model", m)
+    except ConfigError as e:
+        raise ConfigError(f"{path}: {e}") from None
+    return m
+
+
 def _check_model(where: str, m: ModelConfig) -> None:
     if m.provider not in PROVIDERS:
         raise ConfigError(f"{where}.provider: {m.provider!r} is not one of {', '.join(PROVIDERS)}")
