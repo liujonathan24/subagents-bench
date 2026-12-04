@@ -60,9 +60,17 @@ echo "__SB_KILLED $n"
 CONNECTK_DIR = "/var/lib/sb"
 DEADLINE_GRACE_SEC = 2.0
 # copied over the image's copies at the start, so a change to the starter or to submit needs no new image
-CONNECTK_HANDOUT = Path(__file__).resolve().parent.parent / "connectk" / "handout"
-CONNECTK_FILES = (("train.py", "/workspace/train.py"), ("model.py", "/workspace/model.py"),
-                  ("submit", "/usr/local/bin/submit"))
+CONNECTK_ROOT = Path(__file__).resolve().parent.parent / "connectk"
+# interactive.connectk_handout -> (files: (path under connectk/, target), paths to remove). handout_v2 is the
+# imitation task: its model.py also goes to the fixed-network path that submit loads the weights into.
+CONNECTK_HANDOUTS = {
+    "handout": ((("handout/train.py", "/workspace/train.py"), ("handout/model.py", "/workspace/model.py"),
+                 ("handout/submit", "/usr/local/bin/submit")), ()),
+    "handout_v2": ((("handout_v2/gen_data.py", "/workspace/gen_data.py"),
+                    ("handout_v2/clone.py", "/workspace/clone.py"), ("handout_v2/bots.json", "/workspace/bots.json"), ("handout_v2/model.py", "/workspace/model.py"),
+                    ("handout_v2/model.py", "/usr/local/share/connectk/model.py"),
+                    ("handout/submit", "/usr/local/bin/submit")), ("/workspace/train.py",)),
+}
 CONNECTK_START = """set -e
 d={d}; mkdir -p "$d/submissions"
 t0=$(date +%s.%N)
@@ -187,8 +195,12 @@ class OrchestratorAgent(BaseAgent):
     async def _connectk_start(self, environment: Any) -> dict[str, Any]:
         """``interactive.task: connectk``: write the deadline and start the CPU sampler in the sandbox. A failure
         fails the trial: the grader needs the deadline. First it copies the handout files over the image's."""
-        for name, target in CONNECTK_FILES:
-            await environment.upload_file(CONNECTK_HANDOUT / name, target)
+        files, remove = CONNECTK_HANDOUTS[self.config.interactive.connectk_handout]
+        dirs = sorted({str(Path(t).parent) for _, t in files})
+        await environment.exec(" ".join(["mkdir -p", *dirs] + (["&& rm -f", *remove] if remove else [])),
+                               timeout_sec=30)
+        for name, target in files:
+            await environment.upload_file(CONNECTK_ROOT / name, target)
         await environment.exec("chmod +x /usr/local/bin/submit", timeout_sec=30)
         res = await environment.exec(connectk_start(self.config.interactive.wall_clock_sec), timeout_sec=60)
         m = re.search(r"__SB_CK (\d+) ([\d.]+)", res.stdout or "")

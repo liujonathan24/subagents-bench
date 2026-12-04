@@ -136,6 +136,38 @@ figures use the 10-minute sessions. `budget` and `kinds` use all budgets.
   `posts`, they ran long commands in the foreground (55% of the budget, CPU 56% busy). With `base`, half of the
   budget is lost after the agent ends the session.
 
+## The imitation task (`connectk-imitate`)
+
+The PPO task gave weak networks: most scored below 0.25, and the agents with time often turned to hand-written
+rules or the engine's bots. The imitation task follows the recipe that worked best for the connect-k organizers
+(winners-only imitation of strong bots). The steps are fixed, and the agent chooses how long each takes.
+
+1. **Bots and data** (`handout_v2/gen_data.py`). The agent writes bots (styles of `connectk.core.bot_params`) to a
+   JSON file. The task text gives a list of ideas: a threat-space searcher, alpha-beta, MCTS, a planner, a
+   defender, an attacker, a center player, noisy copies and weak opponents with `"keep": false`. The script plays
+   the bots against each other on all cores and keeps the moves of the side that won (both sides of a draw).
+2. **Imitation learning** (`handout_v2/clone.py`). Cross-entropy to the move played plus 0.5 × the squared error of
+   the value to the result, a random left-right mirror, Adam with a cosine learning rate over `--minutes`. It saves
+   a submission folder every 30 s and reads new data at each save.
+
+**The grader uses its own network.** `task.py --imitation` puts `handout_v2/model.py` into `tests/`, and the grader
+loads the submitted `weights.pt` and the `make_net` arguments of `config.json` (`hidden`, `layers`) into it. The
+harness copies the same `model.py` to `/usr/local/share/connectk/model.py`, and `submit` checks the weights against
+it. A `model.py` in the submission folder has no effect. This closes the loopholes of the PPO task (the engine's
+bots or a search in `forward`) and also excludes hand-written rules.
+
+**The harness.** `interactive.connectk_handout: handout_v2` copies `gen_data.py`, `clone.py`, `bots.json` and
+`model.py` to `/workspace` (and removes `train.py`). The image is the same as for the PPO task.
+
+**Speed on Prime** (one core of the task image, games of a bot against itself): threat-space search with 1,000
+nodes 93 games/s, with 10,000 nodes 10; alpha-beta depth 4 247, depth 6 31; MCTS 200 playouts 33, 800 playouts 9;
+the rule bots (planner, defender, attacker, center) 2,100 to 3,600. With the example `bots.json` (threats, planner,
+and sloppy not kept), `gen_data.py` wrote 3.2M positions in 2 minutes on 4 cores. Then 2 minutes of `clone.py`
+(48,000 steps of 256) copied 82% of the moves, `submit` accepted the folder, and the network scored 0.33 against
+the given bots (16 openings). The time split and the held-out score are not calibrated yet.
+
+**Runs.** `configs/sweeps/connectk_imitate.yaml`: the 4 time conditions at 20 minutes, 5 rounds each.
+
 ## Oracle and floor
 
 `scripts/connectk_oracle_search.sh` runs training with no agent, in Prime sandboxes, 10 minutes and 5 seeds for

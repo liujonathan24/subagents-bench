@@ -16,6 +16,9 @@ import sys
 import time
 
 ROOT = pathlib.Path(os.environ.get("SB_DIR", "/var/lib/sb")) / "submissions"
+# A task with a fixed network (the imitation task) puts its model.py here: then the weights load into it, and a
+# model.py in FOLDER is not used (the grader does the same)
+FIXED_MODEL = pathlib.Path(os.environ.get("SB_FIXED_MODEL", "/usr/local/share/connectk/model.py"))
 MAX_PARAMS = 250_000
 MOVE_LIMIT_MS = 10.0  # mean time of net(x) per position, one position at a time, on one core
 N_POSITIONS = 100
@@ -54,7 +57,8 @@ def ms_per_position(net, xs):
 
 def load(folder):
     import torch
-    spec = importlib.util.spec_from_file_location("_submitted_model", folder / "model.py")
+    model = FIXED_MODEL if FIXED_MODEL.is_file() else folder / "model.py"
+    spec = importlib.util.spec_from_file_location("_submitted_model", model)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     net = mod.make_net(**json.loads((folder / "config.json").read_text()).get("net", {}))
@@ -67,7 +71,8 @@ def main():
         sys.exit(__doc__)
     t = time.time()
     folder = pathlib.Path(sys.argv[1]).resolve()
-    missing = [f for f in ("model.py", "config.json", "weights.pt") if not (folder / f).is_file()]
+    need = ("config.json", "weights.pt") if FIXED_MODEL.is_file() else ("model.py", "config.json", "weights.pt")
+    missing = [f for f in need if not (folder / f).is_file()]
     if missing:
         sys.exit(f"not submitted: {folder} has no {', '.join(missing)}")
     import torch

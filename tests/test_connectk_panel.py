@@ -32,3 +32,30 @@ def test_starter_settings_are_untuned_literals():
     cfg, net = starter()
     assert net == {"hidden": 192, "layers": 3} and set(cfg["opponents"]) == {"threats", "turtle", "stacker", "rusher",
                                                                             "sloppy"}
+
+
+def test_connectk_handouts_match_the_config_and_exist():
+    import pytest
+    from fakes import make_config
+    from subagents_bench.config import CONNECTK_HANDOUTS, ConfigError
+    from subagents_bench.harness.harbor_agent import CONNECTK_HANDOUTS as COPIES, CONNECTK_ROOT
+    assert set(COPIES) == set(CONNECTK_HANDOUTS)
+    for files, _ in COPIES.values():
+        assert all((CONNECTK_ROOT / name).is_file() for name, _ in files)
+        assert ("handout/submit", "/usr/local/bin/submit") in files
+    with pytest.raises(ConfigError, match="connectk_handout"):
+        make_config(interactive={"connectk_handout": "v3"})
+
+
+def test_imitation_task_ships_the_fixed_network(tmp_path):
+    from subagents_bench.connectk import connectk_dir
+    from subagents_bench.connectk.task import NAME_IMITATION, write_task
+    if not (connectk_dir() / "connectk" / "core.py").is_file():
+        import pytest
+        pytest.skip("no connect-k checkout")
+    task = write_task(tmp_path, "img", imitation=True)
+    assert task.name == NAME_IMITATION
+    from subagents_bench.connectk.task import HERE
+    assert (task / "tests" / "model.py").read_text() == (HERE / "handout_v2" / "model.py").read_text()
+    assert "imitation" in (task / "instruction.md").read_text().splitlines()[0]
+    assert not (write_task(tmp_path, "img") / "tests" / "model.py").exists()

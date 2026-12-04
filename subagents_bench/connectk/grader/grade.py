@@ -55,7 +55,11 @@ def submissions() -> list[dict]:
 
 def load(folder: pathlib.Path):
     import torch
-    spec = importlib.util.spec_from_file_location(f"_graded_{folder.name}", folder / "model.py")
+    # a task with a fixed network ships its model.py next to this file: only the weights and make_net's
+    # arguments of the submission are used
+    fixed = pathlib.Path(__file__).with_name("model.py")
+    spec = importlib.util.spec_from_file_location(f"_graded_{folder.name}", fixed if fixed.is_file() else
+                                                  folder / "model.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     net = mod.make_net(**json.loads((folder / "config.json").read_text()).get("net", {}))
