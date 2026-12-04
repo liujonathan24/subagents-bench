@@ -1,15 +1,19 @@
-# The proposed experiment: the event clock in the reasoning on Gaia2 (docs/DESIGN.md, *Clock in the reasoning*,
-# *Event clock*). gaia2_time's sessions (the task alone, 7 minutes, one agent with every app tool) with the time of
-# each event written into the agent's reasoning, as in swe_interactive_cot_events:
-#   single_baseline                   the same-batch control: no clock, the chat endpoint
-#   single_baseline_cot_event_utc     a line per event (each of the agent's tool calls starting and ending, each
-#                                     message or notification from the apps it received) at the start of each call's
-#                                     reasoning, its time on the apps' clock ("[07:03:12 UTC] wait ended": the session
-#                                     starts at 07:00:00 UTC on 2024-10-15, the time the apps and their messages show)
-#   single_baseline_cot_event_blank   the same raw decoding with nothing written: the control for the lines
-# The contrasts: utc against blank, the clock's lines; blank against single_baseline, the raw endpoint itself.
-# 3 jobs of 156 sessions. Needs a Prime model with a chat_format:
+# The proposed experiment: the clock in the reasoning on Gaia2 (docs/DESIGN.md, *Clock in the reasoning*, *Event
+# clock*). gaia2_time's sessions (the task alone, 7 minutes, one agent with every app tool) with the time since the
+# session started written into the agent's reasoning ("[3:12 elapsed]"), by the event clock or the interval clock:
+#   single_baseline                     the same-batch control: no clock, the chat endpoint
+#   single_baseline_cot_event_session   a line per event (each of the agent's tool calls starting and ending, each
+#                                       notification from the apps it received) at the start of each call's
+#                                       reasoning, with its time since the session started ("[3:12 elapsed] wait ended")
+#   single_baseline_cot_session         the interval clock: the reasoning is streamed, and about every
+#                                       cot_clock_every_sec (1 s) of it the harness writes the time since the session
+#                                       started and the model goes on (none where the reasoning starts)
+# 1 s: DeepSeek-V4.1-Flash reasons 0.17 s per call at the median in the Gaia2 smoke (p90 1.05 s, max 8.2 s), so at
+# SWE's 5 s about 1% of calls would get a stamp; at 1 s about 10% do (most of the reasoning time), at about 0.25 s of
+# pause per stamp on Prime, 1-3 s per session.
+# The contrasts: each clock against single_baseline. 3 jobs of 156 sessions. Needs a Prime model with a chat_format:
 #   scripts/run_experiment.sh configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+#   .venv/bin/subagents-bench gaia2-judge configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
 #   scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
 # Drop conditions in a spec that extends this one (`<condition>: null`) to run fewer.
 extends: configs/sweeps/gaia2_time.yaml
@@ -18,7 +22,7 @@ name: gaia2_time_cot
 
 conditions:
   single_baseline: {}
-  single_baseline_cot_event_utc:
-    interactive: {cot_clock: utc, cot_clock_mode: events}
-  single_baseline_cot_event_blank:
-    interactive: {cot_clock: blank, cot_clock_mode: events}
+  single_baseline_cot_event_session:
+    interactive: {cot_clock: session, cot_clock_mode: events}
+  single_baseline_cot_session:
+    interactive: {cot_clock: session, cot_clock_every_sec: 1}

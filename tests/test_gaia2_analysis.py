@@ -32,7 +32,7 @@ MODEL = "fake/orch"
 PRICES = {MODEL: {"in": 1.0, "cached": 0.1, "out": 2.0}}
 ICFG = {"wall_clock_sec": 420, "interval_sec": 300, "max_hints": None, "replies": True, "questions_per_interval": 0,
         "status_every": 0, "urgent_every": 0, "require_eta": False, "cot_clock": None}  # a Gaia2 session's
-CLOCK = "single_baseline_cot_event_utc"  # gaia2_time_cot's utc arm
+CLOCK = "single_baseline_cot_event_session"  # gaia2_time_cot's event-clock arm
 
 
 def jl(p: Path, rows: list[dict]) -> None:
@@ -151,7 +151,7 @@ def solved_session(jobs: Path, gaia2: bool = True, cond: str = "single_baseline"
 
 
 def failed_session(jobs: Path, gaia2: bool = True) -> Path:
-    """With the utc event clock: never replied to the task, one notification never delivered; the hard judge only,
+    """With the event clock: never replied to the task, one notification never delivered; the hard judge only,
     one oracle event of two matched (the time-checked one not)."""
     sid = "universe_2_bbbbbb"
     inbox = [inbox_msg("hint", 0, delivered=0.0, msg_id=1, sid=f"scenario_{sid}"),
@@ -270,12 +270,12 @@ def test_no_gaia2_session_no_gaia2_tables(tmp_path):
 
 @pytest.mark.parametrize("cond, setting, harness, clock", [
     ("single_baseline", "single", None, None),
-    ("single_baseline_cot_event_utc", "single (utc event clock)", "event", "utc"),
-    ("single_baseline_cot_event_blank", "single (blank event clock)", "event", "blank"),
+    ("single_baseline_cot_event_session", "single (session event clock)", "event", "session"),
+    ("single_baseline_cot_session", "single (session clock)", "interval", "session"),
 ])
 def test_condition_names_of_the_gaia2_sweeps(cond, setting, harness, clock):
     """The Gaia2 sweeps' conditions (gaia2_time, gaia2_time_cot): one agent alone (setting ``single``) at L0, without
-    a clock or with the event clock (utc or blank)."""
+    a clock or with the event clock or the interval clock, both showing the time since the session started."""
     assert setting_level(cond) == (setting, "L0")
     assert clock_of(cond) == ("single", harness, clock)
     assert level_of(cond) == (("single", 0) if harness is None else None)  # the monitor's levels: no clock
@@ -287,7 +287,7 @@ def test_levels_rows_of_a_clock_condition(jobs):
     got = {r["condition"]: (r["setting"], r["level"], r["base_setting"], r["clock_harness"],
                             None if pd.isna(r["clock"]) else r["clock"]) for _, r in lv.iterrows()}
     assert got == {"single_baseline": ("single", "L0", "single", "none", None),
-                   CLOCK: ("single (utc event clock)", "L0", "single", "event", "utc")}
+                   CLOCK: ("single (session event clock)", "L0", "single", "event", "session")}
 
 
 # --- the final figures and costs, and crash guards for empty tables ------------------------------
@@ -348,7 +348,7 @@ def test_cost_by_level_of_the_single_setting(jobs, tmp_path):
     assert analyze([str(jobs), "--out", str(out)]) == 0
     lv = cost_final.levels_table(out)
     assert sorted(zip(lv["point"], lv["level"], lv["n_bugs"], lv["fixed_frac"])) == [
-        ("single", "L0", 1, 1.0), ("single (utc event clock)", "L0", 1, 1.0)]
+        ("single", "L0", 1, 1.0), ("single (session event clock)", "L0", 1, 1.0)]
     table = pd.DataFrame([{"model": "M", "point": "isolated", "usd_per_bug": 0.002, "fixed_frac": 0.5}])
     single = lv[lv["point"] == "single"]  # the plot knows the settings, not their clock variants
     cost_final.plot_model(table, single.assign(model="M"), "M", tmp_path / "l0_model_M.png")

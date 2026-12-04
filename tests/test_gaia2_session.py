@@ -283,6 +283,8 @@ def test_event_clock_labels_app_tools_in_lowercase():
 def test_gaia2_specs_and_harbor_command():
     s = sweep.load_spec(REPO / "configs/sweeps/gaia2_time.yaml")
     assert len(s.tasks) == 156 and s.environment == "gaia2"
+    assert (s.judge.provider, s.judge.model, s.judge.completion_window) == \
+        ("sail", "deepseek-ai/DeepSeek-V4-Flash-0731", "balanced")  # only the judge runs on Sail
     assert list(s.configs) == ["single_baseline"]
     from subagents_bench.gaia2.tasks import ORACLE_FAILS, task_name
     assert not {task_name(x) for x in ORACLE_FAILS} & set(s.tasks)
@@ -294,12 +296,13 @@ def test_gaia2_specs_and_harbor_command():
     assert cmd[cmd.index("--verifier") + 1] == "subagents_bench.harness.gaia2:Gaia2Verifier"
     oracle = sweep.harbor_cmd(s, "_oracle", agent="oracle")
     assert oracle[oracle.index("-a") + 1] == "subagents_bench.harness.gaia2:Gaia2OracleAgent"
-    arms = {"single_baseline": (None, "interval"), "single_baseline_cot_event_utc": ("utc", "events"),
-            "single_baseline_cot_event_blank": ("blank", "events")}
+    arms = {"single_baseline": (None, "interval"), "single_baseline_cot_event_session": ("session", "events"),
+            "single_baseline_cot_session": ("session", "interval")}
     for name, n_tasks in (("gaia2_time_cot", 156), ("gaia2_time_smoke", 2)):
         spec = sweep.load_spec(REPO / f"configs/sweeps/{name}.yaml")
-        assert len(spec.configs) == 3 and len(spec.tasks) == n_tasks
+        assert len(spec.configs) == 3 and len(spec.tasks) == n_tasks and spec.judge == s.judge
         assert {c: (cfg.interactive.cot_clock, cfg.interactive.cot_clock_mode) for c, cfg in spec.configs.items()} == arms
+        assert spec.configs["single_baseline_cot_session"].interactive.cot_clock_every_sec == 1  # the interval clock's X
         for cfg in spec.configs.values():
             i = cfg.interactive
             assert cfg.topology == "single" and i.world == "gaia2" and i.wall_clock_sec == 420
