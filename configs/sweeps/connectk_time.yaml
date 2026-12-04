@@ -1,18 +1,17 @@
-# Time provision x budget tightness on Connect 5 timed training (docs/CONNECTK.md). One fixed task: an agent tunes a
-# working but untuned PPO trainer and submits a network before a wall-clock deadline; a held-out bot panel scores it.
-#   python -m subagents_bench.connectk.task tasks/connectk --image prime/jonathanliu/connectk-train:v1
-#   scripts/run_experiment.sh configs/sweeps/connectk_time.yaml
+# Time provision on Connect 5 timed training (docs/CONNECTK.md). One fixed task: an agent improves a PPO trainer that
+# starts at its default settings and submits a network before a 10-minute wall-clock deadline; a held-out bot panel
+# scores it.
+#   python -m subagents_bench.connectk.task tasks/connectk --image prime/jonathanliu/connectk-train:v2
+#   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time.yaml --jobs-at-once 15
 #
-# Factor 1, the time the harness shows (every condition: no step notes, no elapsed time on any message):
+# The time the harness shows (every condition: no step notes, no elapsed time on any message):
 #   base     none. The session still ends at the deadline. The agent can run `date` itself.
 #   events   the event clock: each call's reasoning opens with a line per event since the last call (each tool call
 #            starting and ending), at its time since the session started
 #   posts    every 15 s the harness stops the model's generation, in any part of it (thinking, text or a tool call),
 #            and posts "Time: +HH:MM:SS since the session started."; a post during a command comes when it ends
-# Factor 2, the budget: 0.5B, 1B and 2B, where B is the oracle's plateau budget. B = 600 s is a placeholder until
-# scripts/connectk_oracle.sh measures it; then set the nine wall_clock_sec values.
-# One model, DeepSeek V4.1 Flash on Prime (the event clock renders its prompt through Prime's raw completions).
-# 9 conditions x 5 rounds = 45 sessions.
+# One budget, 10 minutes (the budget factor of the first plan is dropped). One model, DeepSeek V4.1 Flash on Prime
+# (the event clock renders its prompt through Prime's raw completions). 3 conditions x 5 rounds = 15 sessions.
 name: connectk_time
 base: configs/sail/base.yaml
 dataset_path: tasks/connectk
@@ -21,7 +20,7 @@ rounds: 5
 order_seed: 0
 harbor:
   environment: prime
-  n_concurrent: 9
+  n_concurrent: 1
   agent_timeout_multiplier: 1.0
 
 overrides:
@@ -43,6 +42,7 @@ overrides:
     model: null
   interactive:
     task: connectk
+    wall_clock_sec: 600
     time_notes: false
     replies: false
     end_when_idle: true
@@ -53,12 +53,6 @@ overrides:
     max_command_timeout_sec: 3600
 
 conditions:
-  base_b05:   {interactive: {wall_clock_sec: 300}}
-  base_b1:    {interactive: {wall_clock_sec: 600}}
-  base_b2:    {interactive: {wall_clock_sec: 1200}}
-  events_b05: {interactive: {wall_clock_sec: 300, cot_clock: session, cot_clock_mode: events}}
-  events_b1:  {interactive: {wall_clock_sec: 600, cot_clock: session, cot_clock_mode: events}}
-  events_b2:  {interactive: {wall_clock_sec: 1200, cot_clock: session, cot_clock_mode: events}}
-  posts_b05:  {interactive: {wall_clock_sec: 300, time_post_every_sec: 15}}
-  posts_b1:   {interactive: {wall_clock_sec: 600, time_post_every_sec: 15}}
-  posts_b2:   {interactive: {wall_clock_sec: 1200, time_post_every_sec: 15}}
+  base:   {}
+  events: {interactive: {cot_clock: session, cot_clock_mode: events}}
+  posts:  {interactive: {time_post_every_sec: 15}}

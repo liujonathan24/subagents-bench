@@ -9,8 +9,8 @@ A full board is a draw.
 **What you have,** in `/workspace`:
 
 - `train.py`: trains the network with PPO against bots and saves a submission folder every
-  `--save-every` seconds, for example `python train.py --minutes 5 --out ckpt`. Its settings work,
-  but nobody has tuned them.
+  `--save-every` seconds, for example `python train.py --minutes 5 --out ckpt`. Its settings are
+  the trainer's defaults. Nobody has tuned them for this task.
 - `model.py`: the network, an MLP. You may change it. It must keep at most 250,000 parameters and
   the interface its docstring gives.
 - The `connectk` package, on the Python path: the game and the bots in C, and the trainer.

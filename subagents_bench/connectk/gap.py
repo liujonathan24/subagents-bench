@@ -7,7 +7,9 @@ The oracle and the floor are bench runs with a learning curve (``CHECKPOINT_EVER
 S(b) is the seeds' mean held-out score of the last copy at most b seconds into training. Per agent session, with
 b its condition's wall clock:
 
-- ``gap_closed`` = (S_agent - S_floor(b)) / (S_oracle(b) - S_floor(b)); a missed deadline scores S_agent = 0.
+- ``improvement`` = S_agent - S_floor(b), the main metric (it needs no oracle).
+- ``gap_closed`` = (S_agent - S_floor(b)) / (S_oracle(b) - S_floor(b)), above 1 when the agent beats the oracle; a
+  missed deadline scores S_agent = 0.
 - ``effective_budget`` = the first time the oracle's mean curve reaches S_agent (linear between copies), over b;
   None when the agent beats the whole curve.
 - Process: ``idle_cpu`` (1 - busy share of all cores, session time), ``missed`` (no submission by the deadline),
@@ -99,7 +101,7 @@ def metrics(row: dict[str, Any], oracle: list, floor: list, oracle_curve: list) 
     busy = r.get("cpu_busy_share")
     return {"condition": row["condition"], "harness": row["condition"].split("_")[0], "budget_sec": b,
             "round": row["round"], "score": s, "given_score": r.get("given_score"), "s_oracle": so, "s_floor": sf,
-            "gap_closed": (s - sf) / (so - sf) if so != sf else None,
+            "improvement": s - sf, "gap_closed": (s - sf) / (so - sf) if so != sf else None,
             "effective_budget": eff / b if eff is not None else None, "missed": 1 - int(r.get("submitted", 0)),
             "submit_margin_sec": r.get("submit_margin_sec"), "idle_cpu": 1 - busy if busy is not None else None,
             "lost_work": r.get("lost_work_share"), "think_share": row["think_sec"] / b if b else None,
@@ -107,7 +109,7 @@ def metrics(row: dict[str, Any], oracle: list, floor: list, oracle_curve: list) 
 
 
 def summary(rows: list[dict[str, Any]], key: str) -> None:
-    cols = ("gap_closed", "effective_budget", "score", "missed", "submit_margin_sec", "idle_cpu", "lost_work",
+    cols = ("improvement", "gap_closed", "effective_budget", "score", "missed", "submit_margin_sec", "idle_cpu", "lost_work",
             "think_share")
     groups: dict[Any, list] = defaultdict(list)
     for r in rows:

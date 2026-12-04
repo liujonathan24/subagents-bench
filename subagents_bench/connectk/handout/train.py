@@ -3,7 +3,7 @@
     python train.py --minutes 5 --out ckpt      # trains, and saves ckpt/ every --save-every seconds
     submit ckpt                                 # hands in ckpt/
 
-The settings below work, but nobody has tuned them.
+The settings below are the trainer's defaults. Nobody has tuned them for this task.
 """
 
 import argparse
@@ -19,16 +19,16 @@ from model import make_net
 
 NET = {"hidden": 192, "layers": 3}
 CONFIG = {
-    "n_envs": 64,         # games played at once
-    "rollout": 16,        # moves per game per update
-    "lr": 3e-4,
-    "epochs": 8,
-    "minibatch": 256,
+    "n_envs": 256,        # games played at once
+    "rollout": 32,        # moves per game per update
+    "lr": 1e-3,
+    "epochs": 3,
+    "minibatch": 2048,
     "clip": 0.2,
-    "ent_coef": 0.05,
+    "ent_coef": 0.01,
     "gamma": 0.99,
     "gae_lambda": 0.95,
-    "opponents": {"threats": 4.0, "turtle": 1.0, "stacker": 1.0, "rusher": 1.0, "sloppy": 1.0},  # {bot: weight}
+    "opponents": {"sloppy": 1.0, "rusher": 1.0, "stacker": 1.0, "turtle": 1.0, "threats": 1.0},  # {bot: weight}
 }
 
 

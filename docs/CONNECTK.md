@@ -11,7 +11,8 @@ them fast.
 
 ## Design
 
-There is one fixed task (`connectk-train`). The starter trainer works, but its settings are not tuned. The agent
+There is one fixed task (`connectk-train`). The starter trainer uses the default settings of the trainer
+(notebook_a), against the 5 given bots. Nobody has tuned them for this task. The agent
 can tune them, change the network, run training, and submit as often as it likes. Only the last submission before
 the deadline counts.
 
@@ -34,13 +35,13 @@ part of the tool output (3b, not built).
 
 The agent can always run `date` itself. "No time" means that the harness gives no time.
 
-**Factor 2. Budget tightness.** The budgets are 0.5B, 1B and 2B, where B is the plateau budget of the oracle (see
-below). Until the oracle runs measure B, the spec uses B = 600 s.
+**Budget.** One budget, 10 minutes, for every session. The first plan also varied the budget (0.5B, 1B and 2B,
+where B is the plateau budget of the oracle). We dropped that factor, because it made the sweep too large to run.
 
 **Model.** DeepSeek V4.1 Flash on Prime Inference only. The event clock renders its prompt through the raw
 completions of Prime (`chat_format: deepseek-v4.1`).
 
-**Runs.** 3 conditions × 3 budgets × 5 rounds = 45 sessions (`configs/sweeps/connectk_time.yaml`).
+**Runs.** 3 conditions × 5 rounds = 15 sessions (`configs/sweeps/connectk_time.yaml`).
 
 **Prime access.** Harbor runs the task VMs on Prime (`harbor.environment: prime`, the `prime` extra). The model
 calls and the sandboxes both use the login of the prime CLI (`prime login`). A `PRIME_API_KEY` in `.env` is not
@@ -68,9 +69,8 @@ folder holds a copy of the private connect-k code, so git ignores `/tasks/`. The
 - `task.toml` sets the image, 4 CPUs and 8 GB.
 
 **The starter** (`handout/train.py`) trains the network of notebook_a (an MLP, hidden 192, 3 layers, 154k
-parameters). It saves a submission folder every `--save-every` seconds. Its settings work but are poor. It plays
-64 games at a time (notebook_a 256), with 16 moves for each update (32), minibatch 256 (2048), 8 epochs (3), lr 3e-4
-(1e-3) and entropy 0.05 (0.01). It also puts 4 times more weight on `threats`, the strongest given bot.
+parameters) with the default settings of the trainer. It saves a submission folder every `--save-every` seconds.
+The first version of the starter had poor settings on purpose (`starter_v1` in the oracle search).
 
 **`submit FOLDER`** loads the network, checks that it has at most 250,000 parameters and gives 9 move logits. Then it
 copies the folder to `/var/lib/sb/submissions/<k>` with the sandbox time.
@@ -91,30 +91,25 @@ submission).
 
 ## Oracle and floor
 
-`scripts/connectk_bench.sh` runs training with no agent, in Prime sandboxes. With `CHECKPOINT_EVERY`, it scores a
-copy of the weights at each interval, which gives a learning curve.
+`scripts/connectk_oracle_search.sh` runs training with no agent, in Prime sandboxes, 10 minutes and 5 seeds for
+each setting (`data/connectk/oracle_search`). With `CHECKPOINT_EVERY`, each run also scores a copy of the weights
+every 60 s, which gives a learning curve.
 
-- **Floor.** `STARTER=1`, the untuned starter.
-- **Oracle.** Tuned settings (`CONFIG`, `NET`), at least 10 seeds.
-- **B.** The first time at which the mean curve of the oracle reaches 95% of its final gain.
-- **Check.** At each budget, the gap from floor to oracle must be larger than the seed noise.
-
-```
-IMAGE=prime/jonathanliu/connectk-train:v1 STARTER=1 CHECKPOINT_EVERY=60 CURVE_OPENINGS=25 TAG=floor \
-  scripts/connectk_bench.sh data/connectk/floor 4 "0 1 2 3 4 5 6 7 8 9" 20
-```
+- **Floor.** The `default` setting of the search. It is the starter of the task, so it needs no runs of its own.
+- **Oracle.** The best setting of the search. An agent can score above it.
 
 ## Analysis
 
 `python -m subagents_bench.connectk.gap --oracle DIR --floor DIR --jobs jobs/connectk_time` gives these metrics.
+Both DIRs hold result files of the search (one setting each).
 
-- **Gap closed.** (S_agent − S_floor(b)) / (S_oracle(b) − S_floor(b)). S(b) is the mean held-out score of the
-  last copy at most b seconds into training.
-- **Effective budget.** The time at which the oracle curve reaches S_agent, divided by b.
+- **Improvement.** S_agent − S_floor. This is the main metric. It needs no oracle.
+- **Gap closed.** (S_agent − S_floor) / (S_oracle − S_floor). It is above 1 when the agent beats the oracle.
+- **Effective budget.** The time at which the oracle curve reaches S_agent, divided by 10 minutes.
 - **Process.** Idle CPU share, missed deadline, submit margin, lost work, and the share of the session in model
   calls.
 
-The model is gap closed ~ harness × tightness. There is one model now, so the model term drops out.
+The comparison is between the 3 harness conditions at the same budget.
 
 ## Pilot 1. The Prime CPU (`data/connectk/pilot_cores`)
 
