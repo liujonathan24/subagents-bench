@@ -21,6 +21,8 @@ CHANGE_KINDS = ("cancel", "undo")  # interactive.change_of_plan
 COT_CLOCKS = ("session", "utc", "blank", "labels")  # interactive.cot_clock (labels: the event clock only)
 COT_CLOCK_MODES = ("interval", "events")  # interactive.cot_clock_mode
 TOOL_NAMES = ("bash", "edit_file", "read_file", "list_dir", "search")
+WORLDS = ("gaia2",)  # interactive.world: null (the task's container) or a Gaia2 scenario (subagents_bench.gaia2)
+NOTIFICATION_LEVELS = ("low", "medium", "high")  # interactive.notifications: ARE's VerbosityLevel
 PROVIDERS = ("prime", "sail", "vllm")  # subagents_bench.llm.PROVIDERS
 CHAT_FORMATS = ("deepseek-v4.1",)  # ModelConfig.chat_format: subagents_bench.cot_clock.CHAT_FORMATS
 CHAT_FORMAT_EFFORTS = {"deepseek-v4.1": (None, "low", "high", "max")}  # what each format renders
@@ -165,6 +167,14 @@ class InteractiveConfig:
     # cot_clock_every_sec is not used. Needs a Prime orchestrator with a chat_format. With events, cot_clock may also
     # be labels: the same lines without their times ("bash ended"), the control for the text itself.
     cot_clock_mode: str = "interval"
+    # The world the agent acts in (docs/DESIGN.md, *Gaia2*): null, the task's container (SWE-sweep); gaia2, a Gaia2
+    # scenario run in real time in this process (subagents_bench.gaia2), whose apps' tools replace the container's.
+    # A Gaia2 session is one agent alone (topology single) with every app tool, and it sends only the scenario's own
+    # messages: its task, message #1 (a reply to it goes to Gaia2's user, whose judge checks it), and the apps'
+    # notifications (new emails, messages, ...), delivered like messages; ``notifications`` is ARE's verbosity
+    # (medium: Gaia2's default). No questions, status checks, response timers or interrupts.
+    world: str | None = None
+    notifications: str = "medium"
 
 
 @dataclass
@@ -328,6 +338,13 @@ def _check_interactive(cfg: ExperimentConfig) -> None:
         raise ConfigError(f"interactive.interrupt_max_in_row: expected an integer >= 1, got {v!r}")
     _check_timers(i)
     _check_cot_clock(i)
+    _check_world(i)
+    if i.world is not None and cfg.topology != "single":
+        raise ConfigError("interactive.world: a Gaia2 session is one agent alone with every app tool: set topology: "
+                          "single")
+    if i.world is not None and "edit_file" not in cfg.orchestrator_tools:
+        raise ConfigError("interactive.world: the agent gets every app tool through edit_file: leave "
+                          "tools.orchestrator_tools unset")
     if i.require_eta and not i.replies:
         raise ConfigError("interactive.require_eta: it is a rule for `reply` to a bug: set replies: true")
     _check_changes(i)
@@ -360,6 +377,31 @@ def _check_timers(i: InteractiveConfig) -> None:
             not 0 <= lead < (v if v is not None else math.inf):
         below = f" and below respond_within_sec ({v:g})" if v is not None else ""
         raise ConfigError(f"interactive.respond_now_lead_sec: expected a number >= 0{below}, got {lead!r}")
+
+
+def _check_world(i: InteractiveConfig) -> None:
+    """A Gaia2 world has no repository (no snapshots, bugs to estimate or fix, bundles, urgency or changes of plan),
+    and its session sends only the scenario's own messages (no questions, status checks, timers or interrupts)."""
+    if i.world is not None and i.world not in WORLDS:
+        raise ConfigError(f"interactive.world: {i.world!r} is not null or one of {', '.join(WORLDS)}")
+    if i.notifications not in NOTIFICATION_LEVELS:
+        raise ConfigError(f"interactive.notifications: {i.notifications!r} is not one of "
+                          f"{', '.join(NOTIFICATION_LEVELS)}")
+    if i.world != "gaia2":
+        return
+    if not i.replies:
+        raise ConfigError("interactive.world gaia2: the agent messages Gaia2's user with `reply` to #1: set replies: "
+                          "true")
+    bad = [k for k, v in (("snapshots", i.snapshots), ("require_eta", i.require_eta), ("bundle", i.bundle != 1),
+                          ("urgent_every", i.urgent_every), ("change_of_plan", i.change_of_plan),
+                          ("only_bug", i.only_bug is not None), ("max_hints", i.max_hints not in (None, 1)),
+                          ("status_every", i.status_every), ("questions_per_interval", i.questions_per_interval),
+                          ("respond_within_sec", i.respond_within_sec is not None), ("self_timer", i.self_timer),
+                          ("interrupt", i.interrupt))
+           if v]
+    if bad:
+        raise ConfigError(f"interactive.world gaia2: a Gaia2 session sends only the scenario's own messages (its task, "
+                          f"#1, and the apps' notifications), with no repository: unset {', '.join(bad)}")
 
 
 def _check_cot_clock(i: InteractiveConfig) -> None:

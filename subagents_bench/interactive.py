@@ -64,9 +64,9 @@ from .hints import Hint, answered_by_text
 from .llm import (BillingError, CallCancel, CallInterrupted, ChatClient, LLMError, Message, ToolCall, ToolResult,
                   ToolSpec)
 from .orchestrator import SPAWN_SPEC, Orchestrator
-from .prompts import (COT_EVENT, FIRST_HINT, REPORT_EVENT, REPORTED_SCOPE, UNKNOWN_TOOL, USER_EVENT, WAIT_RESULT,
-                      clock, cot_clock_note, cot_events_note, cot_stamp, interactive_note, interactive_prompt,
-                      partial_turn, request_text, timer_event)
+from .prompts import (COT_EVENT, FIRST_HINT, NOTIFICATION_EVENT, REPORT_EVENT, REPORTED_SCOPE, UNKNOWN_TOOL, USER_EVENT,
+                      WAIT_RESULT, clock, cot_clock_note, cot_events_note, cot_stamp, gaia2_interactive_prompt,
+                      gaia2_request_text, interactive_note, interactive_prompt, partial_turn, request_text, timer_event)
 from .records import EpisodeRecorder
 from .snapshots import Snapshotter
 from .subagent import Dispatch, DispatchResult, Runtime, new_dispatch, run_dispatch
@@ -122,6 +122,22 @@ REPLY_ITEM = {"type": "integer", "description": "For a message that lists severa
 BUNDLE_REPLY_SPEC = ToolSpec(REPLY_SPEC.name, REPLY_SPEC.description,
                              {**REPLY_SPEC.parameters, "properties": {**REPLY_SPEC.parameters["properties"],
                                                                        "item": REPLY_ITEM}})
+# A Gaia2 world (interactive.world; one agent alone): the session sends only the scenario's own messages, so `wait`
+# wakes on the apps' notifications, and `reply` is about the request (#1: a message to the user in the apps)
+GAIA2_WAIT_SPEC = ToolSpec(
+    "wait",
+    "Pause until a notification from the apps arrives, or until timeout_sec passes.",
+    WAIT_SPEC.parameters,
+)
+GAIA2_REPLY_SPEC = ToolSpec(
+    "reply",
+    "Send a message to the user about their request (#1): it is a message in their apps, checked with your other "
+    "actions. Send one only when the request needs it. The user sees nothing else you write.",
+    {"type": "object", "properties": {
+        "to": {"type": "integer", "description": "The id of the user's message: 1, the request."},
+        "text": {"type": "string", "description": "The message."}},
+     "required": ["to", "text"]},
+)
 POLL_SEC = 0.5  # a wait also wakes this often to notice the stop event
 JOIN_SEC = 30.0  # for the background subagents to unwind after a stop
 ELIDED = "[elided to keep the conversation within its size limit: {n} characters of older tool output]"
@@ -146,11 +162,18 @@ class InteractiveOrchestrator(Orchestrator):
         if self.background:
             specs = [BACKGROUND_SPAWN_SPEC if s.name == "spawn_subagents" else s for s in specs]
         reply = BUNDLE_REPLY_SPEC if self.icfg.bundle > 1 else REPLY_SPEC
-        self.specs = specs + ([STOP_SPEC] if self.background and config.subagent.stop_tool else []) + [WAIT_SPEC] + \
+        wait = WAIT_SPEC
+        if self.world is not None:
+            reply, wait = GAIA2_REPLY_SPEC, GAIA2_WAIT_SPEC
+        self.specs = specs + ([STOP_SPEC] if self.background and config.subagent.stop_tool else []) + [wait] + \
             ([reply] if self.icfg.replies else []) + ([SET_TIMER_SPEC] if self.icfg.self_timer else [])
         self.sent: dict[int, Hint] = {}  # delivered messages by id, for `reply`
         self.answered: set[int] = set()  # ids replied to
-        self.system = interactive_prompt(config, workdir)
+        if self.world is not None:
+            self.system = gaia2_interactive_prompt(config)
+        else:
+            self.system = interactive_prompt(config, workdir)
+        self.n_notes = 0  # the world's notifications delivered so far (a Gaia2 world)
         self.cv = threading.Condition()
         self.live: dict[str, tuple[Dispatch, float]] = {}  # running background dispatches -> (dispatch, t_start)
         self.done: list[tuple[Dispatch, DispatchResult, float]] = []  # ended, report not delivered yet
@@ -181,6 +204,11 @@ class InteractiveOrchestrator(Orchestrator):
         clients: list[Any] = []
         exit_reason, error = "max_steps", None
         self.t0 = time.time()
+        if self.world is not None:  # the apps' clock starts with the session: world time start_time is t0
+            self.env.listeners.append(self._on_note)
+            self.env.start()
+            self.t0 = self.env.wall(self.env.start_time)
+            self.rec.update(gaia2=self.env.info())
         timer = threading.Timer(self.icfg.wall_clock_sec, self._on_deadline)
         timer.daemon = True
         try:
@@ -199,14 +227,11 @@ class InteractiveOrchestrator(Orchestrator):
             if self.icfg.cot_clock is not None:
                 self._start_cot_clock()
             self.rec.transcript(self.who, Message("system", self.system))
-            template = REPORTED_SCOPE if self.icfg.scope == "reported" else FIRST_HINT
+            template = REPORTED_SCOPE if self.icfg.scope == "reported" and self.world is None else FIRST_HINT
             note = f"\n\n{self.icfg.session_note.strip()}" if self.icfg.session_note else ""
             if self.hints:
                 h = self.hints[0]
-                first = template.format(instruction=instruction, note=note,
-                                        request=request_text(h.kind, h.msg_id, h.text, h.urgent, first=True,
-                                                             n_items=max(1, len(h.items)),
-                                                             within=self.icfg.respond_within_sec))
+                first = template.format(instruction=instruction, note=note, request=self._request_text(h, first=True))
                 self._hint_record(h, self.t0, 1)
                 self._event(self.t0, self._message_label(h))
                 self.next_hint = 1
@@ -241,6 +266,7 @@ class InteractiveOrchestrator(Orchestrator):
         except BaseException:
             timer.cancel()
             self._shutdown()
+            self._stop_world()
             self._stop_snapshots()
             self._close(clients)
             self._finish_records()
@@ -248,6 +274,7 @@ class InteractiveOrchestrator(Orchestrator):
             raise
         timer.cancel()
         self._shutdown()
+        self._stop_world()
         self._stop_snapshots()
         self._close(clients)
         self._finish_records()
@@ -260,17 +287,20 @@ class InteractiveOrchestrator(Orchestrator):
         (``cot_clock_mode`` events) writes no stamps while the model thinks: each call's reasoning opens with a line
         per event since the previous call (``_call_clock``), fed by the orchestrator's tool records and deliveries."""
         kind, t0 = self.icfg.cot_clock, self.t0
+        # in a Gaia2 world UTC is the apps' clock (2024-10-15 07:00 at the start), as the apps and their messages show
+        off = self.env.start_time - t0 if self.world is not None else 0.0
         if self.icfg.cot_clock_mode == "events":
-            self.cot_clock = CotClock(stamp=lambda t: cot_stamp(kind, t, t0), every_sec=math.inf, events=(),
+            self.cot_clock = CotClock(stamp=lambda t: cot_stamp(kind, t, t0, off), every_sec=math.inf, events=(),
                                       bare=kind == "labels")
-            self.system += cot_events_note(kind, t0, self.icfg.wall_clock_sec, interrupts=self._interrupt is not None)
+            self.system += cot_events_note(kind, t0, self.icfg.wall_clock_sec, interrupts=self._interrupt is not None,
+                                           utc_offset=off, notifications=self.world is not None)
             self._events = []
             self._tool_names = {s.name for s in self.specs}
             self.rec.add_tool_listener(self._on_tool_record)
             return
-        self.cot_clock = CotClock(stamp=lambda t: cot_stamp(kind, t, t0), every_sec=self.icfg.cot_clock_every_sec)
+        self.cot_clock = CotClock(stamp=lambda t: cot_stamp(kind, t, t0, off), every_sec=self.icfg.cot_clock_every_sec)
         self.system += cot_clock_note(kind, self.icfg.cot_clock_every_sec, t0, self.icfg.wall_clock_sec,
-                                      own_line=stamp_on_own_line(self.cfg.orchestrator))
+                                      own_line=stamp_on_own_line(self.cfg.orchestrator), utc_offset=off)
 
     def _event(self, t: float, label: str) -> None:
         """One event for the event clock's next line (a no-op without it)."""
@@ -282,7 +312,8 @@ class InteractiveOrchestrator(Orchestrator):
         """The event clock: each of the orchestrator's own tool calls starting and ending (subagents' never)."""
         if r.get("role") != "orchestrator" or r.get("agent_id") != self.who.agent_id:
             return
-        name = r["name"] if r.get("name") in self._tool_names else UNKNOWN_TOOL
+        # lowercased: a Gaia2 world's app tools are "App__action" (SWE-sweep's names are lowercase already)
+        name = r["name"].lower() if r.get("name") in self._tool_names else UNKNOWN_TOOL
         self._event(r["t_start"], COT_EVENT["tool_start"].format(tool=name))
         self._event(r["t_end"], COT_EVENT["tool_end"].format(tool=name))
 
@@ -317,6 +348,24 @@ class InteractiveOrchestrator(Orchestrator):
         self.pool.shutdown(wait=False, cancel_futures=True)
         concurrent.futures.wait(self.futures, timeout=JOIN_SEC)
 
+    def _stop_world(self) -> None:
+        """A Gaia2 world stops with the session, after its agents: its event log is what the judge reads."""
+        if self.world is not None:
+            self.env.stop()
+
+    def _on_note(self) -> None:
+        """The world's router got a notification: wake a wait."""
+        with self.cv:
+            self.cv.notify_all()
+
+    def _notes_waiting(self) -> bool:
+        return self.world is not None and self.env.n_notes() > self.n_notes
+
+    def _world_pending(self) -> bool:
+        """A Gaia2 world may still send something (a notification not delivered yet, or an event of the scenario
+        still to come), so the session is not idle."""
+        return self.world is not None and (self._notes_waiting() or self.env.pending())
+
     def _stop_snapshots(self) -> None:
         """After the agents stopped: no more snapshots, and none is written once the records finish
         (the final state is the trial's ``model.patch``)."""
@@ -332,6 +381,11 @@ class InteractiveOrchestrator(Orchestrator):
             done, self.done = self.done, []
         for d, r, t_end in done:
             self._report_record(d, r, t_end, None, None)
+        if self.world is not None:  # notifications that came after the last delivery
+            rest = self.env.notes_after(self.n_notes)
+            for n in rest:
+                self._note_record(n, None, None)
+            self.n_notes += len(rest)
         if self.timers is not None:
             self.timers.close()
         if self._events is not None:
@@ -340,7 +394,8 @@ class InteractiveOrchestrator(Orchestrator):
 
     def _nothing_left(self) -> bool:
         with self.cv:
-            return self.next_hint >= len(self.hints) and not self.live and not self.done and not self._timer_pending()
+            return self.next_hint >= len(self.hints) and not self.live and not self.done and not self._timer_pending() \
+                and not self._world_pending()
 
     # -- response timers ---------------------------------------------------------------------
 
@@ -454,17 +509,19 @@ class InteractiveOrchestrator(Orchestrator):
             self.next_hint += len(hints)
             done, self.done = self.done, []
             fired = self.timers.take_fired(now, step) if self.timers is not None else []
-        if not hints and not done and not fired:
+        notes = self.env.notes_after(self.n_notes) if self.world is not None else []
+        self.n_notes += len(notes)
+        if not hints and not done and not fired and not notes:
             return
         parts: list[tuple[float, str]] = [
             (t.t_fire, timer_event(t.source, t.t_fire - self.t0, t.t_set - self.t0, t.msg_id)) for t in fired]
         for h in hints:
             t_ready = self.t0 + h.t_offset
             self._hint_record(h, now, step)
-            parts.append((t_ready, USER_EVENT.format(at=clock(t_ready - self.t0),
-                                                     text=request_text(h.kind, h.msg_id, h.text, h.urgent,
-                                                                       n_items=max(1, len(h.items)),
-                                                                       within=self.icfg.respond_within_sec))))
+            parts.append((t_ready, USER_EVENT.format(at=clock(t_ready - self.t0), text=self._request_text(h))))
+        for n in notes:
+            self._note_record(n, now, step)
+            parts.append((n.t, NOTIFICATION_EVENT.format(at=clock(n.t - self.t0), text=n.text)))
         cap = max(2000, self.cfg.tools.max_output_chars // max(len(done), 1))
         for d, r, t_end in done:
             self._report_record(d, r, t_end, now, step)
@@ -477,6 +534,7 @@ class InteractiveOrchestrator(Orchestrator):
         if self._events is not None:  # the event clock: each delivery at its delivery time, in the text's order
             labels = [(t.t_fire, COT_EVENT["timer"]) for t in fired] + \
                 [(self.t0 + h.t_offset, self._message_label(h)) for h in hints] + \
+                [(n.t, COT_EVENT["notification"]) for n in notes] + \
                 [(t_end, COT_EVENT["report"].format(agent=self._agent_label(d.agent_id))) for d, _, t_end in done]
             for _, label in sorted(labels, key=lambda x: x[0]):
                 self._event(now, label)
@@ -494,6 +552,22 @@ class InteractiveOrchestrator(Orchestrator):
             "subtask_id": None, "target_files": None, "f2p": None, "dispatch_id": d.dispatch_id,
             "agent_id": d.agent_id, "status": r.status, "chars": len(r.report),
         })
+
+    def _note_record(self, n: Any, t_delivered: float | None, step: int | None) -> None:
+        """A notification of a Gaia2 world: when it reached the world (``t_ready``) and the orchestrator."""
+        self.rec.write("inbox", {
+            "kind": "notification", "t_ready": n.t, "t_delivered": t_delivered, "step": step, "hint_index": None,
+            "subtask_id": None, "target_files": None, "f2p": None, "dispatch_id": None, "agent_id": None,
+            "status": None, "chars": len(n.text), "msg_id": None, "text": n.text, "world_time": n.world_time,
+            "notification_type": n.kind,
+        })
+
+    def _request_text(self, h: Hint, first: bool = False) -> str:
+        """A scheduled message as the orchestrator reads it."""
+        if self.world is not None:  # only the request, #1
+            return gaia2_request_text(h.msg_id, h.text)
+        return request_text(h.kind, h.msg_id, h.text, h.urgent, first=first, n_items=max(1, len(h.items)),
+                            within=self.icfg.respond_within_sec)
 
     def _hint_record(self, h: Hint, t_delivered: float | None, step: int | None) -> None:
         """A bug's record keeps the kind ``hint``; questions and status checks have their own kinds.
@@ -550,11 +624,11 @@ class InteractiveOrchestrator(Orchestrator):
                 if self.rec.stop_event.is_set():
                     raise AgentStopped("episode stopped during wait")
                 now = time.time()
-                if self.done or self._due(now) or self._timer_fired(now):
+                if self.done or self._due(now) or self._timer_fired(now) or self._notes_waiting():
                     return "event"
                 left = self.hints[self.next_hint:]
                 if timeout is None and not left and not self.live and self.icfg.end_when_idle \
-                        and not self._timer_pending():
+                        and not self._timer_pending() and not self._world_pending():
                     return "idle"
                 if t_end is not None and now >= t_end:
                     return "timeout"
@@ -618,6 +692,8 @@ class InteractiveOrchestrator(Orchestrator):
             return ToolOutput(f"[error] a reply to a bug (#{to}) needs eta_min (your estimate, in minutes from now, of "
                               "when it will be fixed) or done: true; nothing was sent", True)
         first_answer = h.kind == "question" and to not in self.answered
+        if self.world is not None:  # the request's (#1) user is Gaia2's: the reply is the agent's message to them in
+            self.env.send_to_user(text)  # the apps
         self._record_reply(to, h, step, text, covered, item, pos, eta, done, "tool")
         notes = (["taken as your answer to this question"] if first_answer else []) + \
                 ([] if eta_ok else ["eta_min ignored: expected a number of minutes >= 0"]) + \
@@ -634,6 +710,8 @@ class InteractiveOrchestrator(Orchestrator):
         text = (turn.content or "").strip()
         if not self.icfg.replies or turn.role != "assistant" or not text:
             return
+        if self.world is not None:  # only `reply` reaches Gaia2's user (a message in the apps): the text stays in the
+            return  # transcript
         open_questions = [(i, h.question.question) for i, h in self.sent.items()
                           if h.kind == "question" and h.question is not None and i not in self.answered]
         for to in answered_by_text(text, self.sent, open_questions):
@@ -643,7 +721,8 @@ class InteractiveOrchestrator(Orchestrator):
 
     def _record_reply(self, to: int, h: Hint, step: int, text: str, covered: list, item: int | None, pos: int,
                       eta: float | None, done: bool, via: str) -> None:
-        """A reply to message ``to`` (``via``: ``tool``, a ``reply`` call; ``text``, a turn of plain text)."""
+        """A reply to message ``to`` (``via``: ``tool``, a ``reply`` call; ``text``, a turn of plain text). In a
+        Gaia2 world each reply (a ``reply`` to #1) records ``gaia2_user``: it went to the scenario's user."""
         self.answered.add(to)
         if self.timers is not None:
             self.timers.on_reply(to, time.time())
@@ -652,6 +731,7 @@ class InteractiveOrchestrator(Orchestrator):
             "subtask_id": covered[0].id if len(covered) == 1 else None,
             "question_id": h.question.id if h.question else None, "text": text, "eta_min": eta, "done": done,
             "item": item, "subtask_ids": [x.id for x in covered] if h.kind == "bug" else None, "via": via,
+            **({"gaia2_user": True} if self.world is not None else {}),
         })
 
     def _stop_subagents(self, args: dict) -> ToolOutput:

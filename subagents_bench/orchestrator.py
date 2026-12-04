@@ -47,8 +47,16 @@ class Orchestrator:
         env.stop_event = rec.stop_event
         self.client_factory = client_factory
         self.subagents = config.topology == "subagents"
-        self.own_tools = config.orchestrator_tools
-        self.specs = tool_specs(self.own_tools, config.budget) + ([SPAWN_SPEC] if self.subagents else []) + [FINISH_SPEC]
+        # a Gaia2 world (interactive.world): the apps' tools in place of the container's (every one: config gives
+        # the agent alone every shell tool; gaia2.world.Gaia2World.tool_names)
+        self.world = getattr(env, "world", None)
+        if self.world is not None:
+            self.own_tools = env.tool_names(config.orchestrator_tools)
+            own_specs = env.specs(self.own_tools)
+        else:
+            self.own_tools = config.orchestrator_tools
+            own_specs = tool_specs(self.own_tools, config.budget)
+        self.specs = own_specs + ([SPAWN_SPEC] if self.subagents else []) + [FINISH_SPEC]
         self.system = orchestrator_prompt(config, workdir)
         b = config.budget
         self.ctx = ToolContext(env, "orchestrator", workdir, config.tools.max_output_chars, b.command_timeout_sec,
@@ -182,6 +190,8 @@ class Orchestrator:
             groups.append(group_id)
             return record(lambda: self._spawn(instructions, step, group_id), self.who.with_group(group_id))
         if tc.name in self.own_tools:
+            if self.world is not None:
+                return record(lambda: self.env.run(tc.name, tc.arguments))
             return record(lambda: run_tool(self.ctx, tc.name, tc.arguments))
         msg = f"[error] unknown tool {tc.name!r}; available: {', '.join(s.name for s in self.specs)}"
         return record(lambda: ToolOutput(msg, is_error=True))
