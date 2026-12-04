@@ -815,7 +815,8 @@ opens with "[3:10 elapsed] <tool> started" and closes with "[3:12 elapsed]
 (`interactive.time_interrupt_every_sec: X`; docs/DESIGN.md, *Time interrupt*)
 sends "[3:12 elapsed]" as a user message every X seconds of session time: a
 call still reasoning is stopped at a line end and its reasoning kept, and a
-wait ends. `gaia2_time_interrupt_smoke.yaml` runs it at X = 15, 30 and 60 s.
+wait ends. `gaia2_time_interrupt_smoke.yaml` runs it at X = 15, 30 and 60 s,
+and `gaia2_time_cot.yaml` at 15 s.
 
 ### Models: the same sweeps on Prime Inference
 
@@ -883,8 +884,8 @@ scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
 | Spec | Conditions |
 |---|---|
 | `gaia2_time.yaml` | `single_baseline`: the agent alone with the task; 7-minute sessions, 156 scenarios (the 4 whose reference fails ARE's own judge left out) |
-| `gaia2_time_cot.yaml` | the event clock, the time since the session started: `single_baseline`, `single_baseline_cot_event_session` (a line per event at the start of each call's reasoning) and `single_baseline_tool_event_session` (the tool clock: each tool result opens with its call's "started" line and closes with its "ended" line) |
-| `gaia2_time_smoke.yaml` | the three conditions of `gaia2_time_cot.yaml` on a single-turn and a two-turn scenario |
+| `gaia2_time_cot.yaml` | the time since the session started: `single_baseline`, `single_baseline_cot_event_session` (a line per event at the start of each call's reasoning) , `single_baseline_tool_event_session` (the tool clock: each tool result opens with its call's "started" line and closes with its "ended" line) and `single_baseline_msg_session` (the time interrupt: every 15 s, the time as a user message, which stops the model's reasoning or ends its wait) |
+| `gaia2_time_smoke.yaml` | the four conditions of `gaia2_time_cot.yaml` on a single-turn and a two-turn scenario |
 | `gaia2_time_interrupt_smoke.yaml` | the time interrupt every 15, 30 and 60 s on the same two scenarios, to choose its X |
 
 The session writes the verdict of Gaia2's judge without its LLM checks, which

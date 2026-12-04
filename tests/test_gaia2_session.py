@@ -501,10 +501,12 @@ def test_gaia2_specs_and_harbor_command():
     # each arm: (the clock in the reasoning, its mode, the tool clock: config.time_channel)
     arms = {"single_baseline": (None, "interval", None),
             "single_baseline_cot_event_session": ("session", "events", None),
-            "single_baseline_tool_event_session": (None, "interval", "tool_event")}
+            "single_baseline_tool_event_session": (None, "interval", "tool_event"),
+            "single_baseline_msg_session": (None, "interval", "msg_interval")}
     for name, n_tasks in (("gaia2_time_cot", 156), ("gaia2_time_smoke", 2)):
         spec = sweep.load_spec(REPO / f"configs/sweeps/{name}.yaml")
-        assert len(spec.configs) == 3 and len(spec.tasks) == n_tasks and spec.judge == s.judge
+        assert len(spec.configs) == 4 and len(spec.tasks) == n_tasks and spec.judge == s.judge
+        assert spec.configs["single_baseline_msg_session"].interactive.time_interrupt_every_sec == 15  # its X
         assert {c: (cfg.interactive.cot_clock, cfg.interactive.cot_clock_mode, time_channel(cfg.interactive))
                 for c, cfg in spec.configs.items()} == arms
         for c, cfg in spec.configs.items():

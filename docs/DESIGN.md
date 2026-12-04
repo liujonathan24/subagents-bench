@@ -668,8 +668,10 @@ DeepSeek-V4.1 keeps every turn's reasoning, and without `reasoning_effort` Prime
 templates drop earlier turns' reasoning, so the kept partial would vanish there. The time interrupt minus the
 baseline is the time as a user message together with its stops and woken waits; each stop is a cue of its own (the
 turn ended) that a stamp in the reasoning is not. The analysis counts each call of a chain of stops as a call
-(`orch_think_mean_sec` leaves out the stopped ones, which end `interrupted`). X is chosen by
-`gaia2_time_interrupt_smoke` (15, 30 and 60 s).
+(`orch_think_mean_sec` leaves out the stopped ones, which end `interrupted`). `gaia2_time_cot` runs it at X = 15 s,
+from `gaia2_time_interrupt_smoke` (15, 30 and 60 s on two scenarios): 49 of the smoke's 50 ticks ended a wait and one
+stopped the model's reasoning, so at these X it is mostly a wake-up that carries the time, and 15 s is below the
+judge's 25 s late side, so an agent that waits too long is woken before a due action's window closes.
 
 **Background subagents.** With `subagent.spawn_mode: background` (parallel
 strategy only), `spawn_subagents` starts each granted instruction on a pool

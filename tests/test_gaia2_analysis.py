@@ -272,6 +272,7 @@ def test_no_gaia2_session_no_gaia2_tables(tmp_path):
     ("single_baseline", "single", None, None),
     ("single_baseline_cot_event_session", "single (session event clock)", "event", "session"),
     ("single_baseline_tool_event_session", "single (session event clock, tool results)", "tool_event", "session"),
+    ("single_baseline_msg_session", "single (session clock, user message)", "msg_interval", "session"),
 ])
 def test_condition_names_of_the_gaia2_sweeps(cond, setting, harness, clock):
     """The Gaia2 sweeps' conditions (gaia2_time, gaia2_time_cot): one agent alone (setting ``single``) at L0, without
