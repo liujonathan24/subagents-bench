@@ -238,7 +238,9 @@ def _strip(ax: Any, rows: list[dict[str, Any]], key: str, conds: list[str]) -> N
         vals = [(r["round"], r[key]) for r in rows if r["condition"] == c and r[key] is not None]
         if not vals:
             continue
-        xs = [i + (k - 3) * 0.06 for k, _ in vals]
+        vals.sort()
+        step = min(0.06, 0.5 / len(vals))  # rounds spread across, centred, within the condition's column
+        xs = [i + (j - (len(vals) - 1) / 2) * step for j in range(len(vals))]
         ax.scatter(xs, [v for _, v in vals], s=100, color=COLOR[c], marker=MARKER[c], alpha=0.9, zorder=3,
                    edgecolors="white", linewidths=1.5)
         m = statistics.fmean(v for _, v in vals)
