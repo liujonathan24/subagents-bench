@@ -843,6 +843,48 @@ scripts/run_experiment.sh configs/sweeps/swe_interactive_levels.yaml --model con
 scripts/analyze.sh jobs/swe_interactive_levels-claude-opus-5.5
 ```
 
+## Gaia2: the time split
+
+The same sessions on Gaia2's `time` split (160 scenarios of Meta's ARE
+simulator) in place of SWE-sweep's bugs (docs/DESIGN.md, *Gaia2*). A session
+is one scenario run in real time in harbor's process, with no container, and
+one agent alone (`topology: single`, no subagents), as Gaia2's own agent runs:
+the user's apps (contacts, calendar, emails, two messaging apps, shopping,
+apartments, cabs, city, files) are its tools, the scenario's task is message
+#1, and the scenario's timed events that notify (new emails and messages,
+calendar invites, cancellations; 355 in the split, a median of 2 per scenario)
+arrive as the apps' notifications. Nothing else is sent: no status checks,
+questions or response timers. Gaia2's judge checks each action against the
+scenario's reference, its time included (-10/+25 s around the reference's
+delay after what it reacts to).
+
+```bash
+uv sync --all-extras                 # the gaia2 extra: ARE 1.2.0 (Python >= 3.12)
+scripts/get_gaia2.sh                 # the 160 tasks and the Files app's data in ../gaia2-time (once)
+.venv/bin/subagents-bench preflight configs/sweeps/gaia2_time.yaml --oracle
+scripts/run_experiment.sh configs/sweeps/gaia2_time_smoke.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+scripts/run_experiment.sh configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
+```
+
+| Spec | Conditions |
+|---|---|
+| `gaia2_time.yaml` | `single_baseline`: the agent alone with the task; 7-minute sessions, 156 scenarios (the 4 whose reference fails ARE's own judge left out) |
+| `gaia2_time_cot.yaml` | the event clock: `single_baseline`, `single_baseline_cot_event_utc` (a line per event at the start of each call's reasoning, on the apps' clock) and `single_baseline_cot_event_blank` (the same decoding with nothing written) |
+| `gaia2_time_smoke.yaml` | the three conditions of `gaia2_time_cot.yaml` on a single-turn and a two-turn scenario |
+
+The session writes the verdict of Gaia2's judge without its LLM checks, which
+is the trial's reward. `gaia2-judge SPEC` adds the LLM checks of the text the
+agent wrote with the sweep's writer model. Gaia2's own judge model is
+Llama-3.3-70B-Instruct; with DeepSeek-V4.1-Flash in its place, the sanity check
+on messages to the user fails some of the reference's own messages, so that
+verdict is not Gaia2's and is not a step of the pipeline above. The analysis
+writes `gaia2.csv` and `gaia2_conditions.csv` next to its other tables
+(docs/DATA.md). The harness differs from Gaia2's own runner and agent in how
+time passes, the agent loop, the prompt and the judge (docs/DESIGN.md,
+*Gaia2*), so its success rates are for comparing conditions with each other,
+not with Gaia2's published numbers.
+
 ## Where data and figures land
 
 ```

@@ -1441,6 +1441,149 @@ removes `/tmp/.sb/arb`. The result goes to `episode.cancel_kill`, and the
 episode ends `cancelled`. An agent timeout is an outcome: harbor still runs
 the verifier.
 
+### Gaia2 (`gaia2/`, `harness/gaia2.py`)
+
+`interactive.world: gaia2` runs a session on a scenario of Gaia2's `time` split
+(Meta's ARE simulator, `meta-agents-research-environments` 1.2.0, the `gaia2`
+extra) in place of a SWE-sweep task, with one agent alone in place of
+final_levels' settings: `topology: single` with every app tool, as Gaia2's own
+agent runs. The session sends only the scenario's own messages, its task (#1)
+and the apps' notifications, so it has no levels: config refuses status
+checks, questions, response timers, the message interrupt, subagents and a
+restricted tool set in a world (*Not supported* below). The clocks in the
+reasoning work as in a SWE-sweep session.
+
+**Tasks.** `scripts/get_gaia2.sh` (`subagents-bench gaia2-tasks`) writes one
+harbor task dir per scenario, `gaia2-time__<universe_id>`, at a pinned commit of
+the dataset: `instruction.md` (the apps and their clock; the same for every
+task), `tests/gaia2/scenario.json.gz` (the scenario, checked against
+`meta.json`'s sha256) and a stub `test.sh`. Next to the tasks it puts the
+Files app's data (260 MB): ARE otherwise lists it on Hugging Face at every
+load, whose anonymous quota runs out, and a scenario whose Files app fails to
+load loses that app without an error (the world raises instead). In four
+scenarios (`gaia2.tasks.ORACLE_FAILS`) the reference logs its message to the
+user in the same simulated second as, and ahead of, other actions of its turn,
+which then fall into a turn the judge never reads, so the reference's own
+replay fails ARE's judge. An agent that messages the user after those actions
+can pass them, but preflight's oracle cannot check them, so
+`configs/sweeps/gaia2_time.yaml` runs the other 156.
+
+**The world** (`gaia2/world.py`, `Gaia2World`) is prepared as ARE's benchmark
+runner prepares a scenario (a SystemApp, the duration, an oracle run the judge
+compares with, the turns) and runs in harbor's process, in real time: ARE's
+clock starts at the session's start (2024-10-15 07:00 UTC in the apps) and
+advances 1 s per second, never paused while a model thinks, so a slow agent is
+late in the world as it is for the user. Its duration is Gaia2's 420 s, or 5 s
+past the session's wall clock if that is longer (425 s for gaia2_time's 420 s
+sessions, whose deadline comes first). The apps' tools are the agent's tools
+(`App__action`, ARE's own descriptions): all 99, 61 that read and 38 that
+change the apps (`write_operation`). Left out: ARE's user channel (the harness
+has `reply`) and `SystemApp__wait_for_notification`, which jumps the clock (the
+harness has `wait`). Every call goes through one lock that ARE's tick also
+takes; an app's error is the tool's result. Harbor runs it with `-e
+subagents_bench.harness.gaia2:NullEnvironment` (no container) and `--verifier
+...:Gaia2Verifier`, which the sweep passes for `harbor.environment: gaia2`.
+
+**Messages.** The scenario's task is message #1, recorded like a bug whose
+subtask is the scenario. A `reply` to #1 is also the agent's message to
+Gaia2's user (`AgentUserInterface.send_message_to_user`, `gaia2_user: true` in
+`replies.jsonl`), which the judge counts and which ends a turn of a
+multi-turn scenario (63 of the 160: 62 with two turns and
+`universe_26_6ko4br` with three; the other people's replies come after the
+agent reports): the prompt says to reply to #1 only as the request needs,
+and a reply to #1 before a turn's work is done fails the scenario. Text
+naming #1 never reaches that user: a response without a tool call is a wait,
+as in a SWE-sweep session. The scenario's own
+events that notify reach the agent as the apps' notifications (ARE's
+`medium` verbosity, Gaia2's default; `interactive.notifications`): new emails
+and messages, calendar events added or deleted by others, cancelled orders and
+rides; 355 of the split's 490 events, a median of 2 per scenario, none in 52
+scenarios. The others (new or changed products, items, apartments and
+discount codes, crime rates, a participant added to a conversation, a ride's
+status) change the apps silently, as under Gaia2. Notifications are delivered between steps like messages
+(`inbox.jsonl` kind `notification`; the event clock's line `notification
+received`); they never interrupt a call. A session is idle only when no notification is waiting and the scenario has
+nothing left to send (a later turn's condition counts, and so does a
+notification ARE has queued but not yet delivered); notifications queued at
+the very end are recorded when the world stops.
+
+**Judging** (`gaia2/judge.py`). Gaia2's judge (ARE's `GraphPerEventJudge`)
+pairs the agent's actions with the reference's: the same tool calls, ids and
+datetimes, in a causal order, each within -10/+25 s of the reference's delay
+after the event it reacts to. It ends a turn at every message to the user, so
+a message to the user in any turn but the last starts the next turn on its own
+and fails its tool counts; the one extra message ARE allows only helps a turn
+whose reference ends without one. A session
+ends by writing its world's completed events (`gaia2_events.json`) and the
+verdict of that judge without its LLM checks (`gaia2_verdict.json`, `judge:
+hard`); the same hard judge advances the turns of multi-turn scenarios during
+the session: turn k starts once the agent has sent at least k messages to the
+user (ARE's own condition wants exactly k), checked once per tick, and a
+failure or an error of the judge there is recorded in the verdict's
+`turn_failures` while the scenario goes on. An error of the judge (its LLM
+engine's included) means no verdict: `success` null and `error` set, a grader
+failure. The
+verifier's reward is that verdict. `subagents-bench gaia2-judge SPEC` judges
+the saved events again with the official judge, its LLM checks of the text the
+agent wrote included (the sweep's writer model at temperature 0, through our
+client: ARE's LiteLLM engine rewrites True/False in replies), keeps the hard
+verdict as `gaia2_verdict_hard.json` and rewrites the trial's rewards
+(`reward_hard` keeps the old one); it stops at a billing error (exit 3),
+leaves a trial's files as they were on any other error, and reads a trial's
+relative task path against the spec's root. Gaia2's own judge model is
+Llama-3.3-70B-Instruct, served neither on Sail nor on Prime. With
+DeepSeek-V4.1-Flash in its place, ARE's sanity check on a message to the user
+(which sees the call as `content: ...`) rejected the reference's own message of
+`universe_27_daamy9` in 2 of 2 tries and a plain correct message of the agent's,
+calling the `content:` prefix a technical artifact. So that verdict is not
+Gaia2's: the reward stays the hard verdict, and `gaia2-judge` is for a judge
+model that passes the reference's own messages. Preflight's oracle replays
+each scenario's reference actions and judges them (`Gaia2OracleAgent`).
+
+**How it differs from Gaia2's own runs.** Gaia2's numbers come from ARE's
+runner and its one agent, which this harness replaces:
+- *Time.* ARE pauses the apps' clock around each model call and charges it the
+  call's `completion_duration`, which none of ARE 1.2.0's engines report, so
+  thinking costs no time; `wait_for_notification` jumps the clock to the next
+  notification. Here the clock runs in real time throughout, `wait` waits in
+  real time, and each step's last tool result ends with the time used.
+- *The agent.* ARE's writes a thought and one JSON action per model call (text
+  ReAct), at most 80 for the whole scenario, with no reasoning setting sent and
+  every tool result in full. Ours makes native tool calls, several per response,
+  with the model's reasoning on and kept in the history, a 2000-call safety cap,
+  and tool results cut to 12,000 characters (head and tail).
+- *The prompt.* Ours (the session and its length, that the actions and their
+  times are checked, `reply` and `wait`) in place of ARE's (MetaOSSAgent, the
+  date to the hour, the list of tools that notify).
+- *Messages to the user and the end.* ARE's `send_message_to_user` ends the
+  agent's turn, and at the last turn the run; text without an action is a
+  format error to retry. Here `reply` to #1 calls the same tool and the agent
+  goes on; text without a tool call is a wait and never reaches the user; an
+  untimed wait ends the session once nothing is left to come (ARE has no
+  untimed wait: without a timeout it returns at once).
+- *Turns.* ARE's turn check wants exactly k messages, runs the full judge with
+  its LLM checks and stops the run on a failure; ours wants at least k, runs
+  the hard checks and records a failure (the verdict is the same).
+- *Scoring.* The reward is the judge without its LLM checks, so text that is
+  wrong in an action with the right calls, ids and times passes; 156 scenarios
+  and one run each, where Gaia2 has 160, three runs and Llama-3.3-70B as judge.
+
+So a success rate here is not Gaia2's number for the model; comparisons between
+conditions of this harness are the clean ones.
+
+**Not supported.** One scenario per session. Several scenarios of one universe
+(the 10 universes share their initial state) could run as one session with
+several requests, the closest analogue of several bugs; oracle replays of such
+merged sessions pass, but ARE's validation of a scenario and its judge assume
+one task, so per-scenario judging over a shared log is left for later. No
+levels: status checks, questions, response timers (`respond_within_sec`,
+`self_timer`) and the message interrupt are config errors in a world. The only
+message is the task, and a reply to it is the message to the user that ends a
+turn, so nothing would ask for a reply; and with DeepSeek-V4.1-Flash's short
+calls (a median of about 1 s and at most 9.2 s in the smoke), a timer that
+stops long thinking would hardly ever fire. No subagents, snapshots,
+`require_eta`, bundles, urgent bugs or changes of plan either.
+
 ### Records (`records.py`)
 
 One JSONL file per kind (calls, tools, steps, spawns, dispatches,

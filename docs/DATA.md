@@ -212,6 +212,19 @@ never delivered (the session ended first), written when the episode ends.
 | `target_msg_id` | a cancel or undo: the `msg_id` of the bug it takes back; null otherwise (absent in records written before it existed) |
 | `msg_index`, `item`, `subtask_ids` | a bug: its message's position among the bug messages, its number in the message's list (1, 2, ...; 1 when the message has one bug) and every subtask id the message lists, in order; with `interactive.bundle: n` a message gives n records, one per bug, sharing `msg_id`, `t_ready`, `msg_index`, `subtask_ids` and `chars` (the whole message), each with its own `hint_index` (position among every bug), `item` and subtask; null otherwise (absent before bundles existed) |
 
+In a Gaia2 session (`interactive.world: gaia2`; docs/DESIGN.md, *Gaia2*) the
+scenario's task is the record of kind `hint` with `msg_id` 1, `subtask_id` the
+scenario id and empty `target_files` and `f2p`, and each of the apps'
+notifications gets a record of kind `notification`: `t_ready` when it reached
+the world, `t_delivered` and `step` as for a message (null if never
+delivered), `msg_id`, `hint_index` and the SWE-sweep fields null, `chars`, and:
+
+| Field | Meaning |
+|---|---|
+| `text` | the notification as ARE words it (`Calendar: New calendar event added by Leonhard Krüger`) |
+| `world_time` | when it reached the world, in the apps' clock (epoch seconds; the session starts at 1728975600, 2024-10-15 07:00 UTC) |
+| `notification_type` | ARE's message type (`ENVIRONMENT_NOTIFICATION`) |
+
 ### `replies.jsonl`: one reply to the user (interactive episodes with `interactive.replies`)
 
 A reply is a `reply` call (`via: tool`) or a turn of plain text that ends without a tool call
@@ -234,6 +247,7 @@ not written, nor is text written alongside a tool call or a turn cut off by a ti
 | `eta_min` | minutes from now until the bug is fixed, as a float (a numeric string is read); null when not given or not a number in [0, 10^6), in which case the tool result told the agent it was ignored |
 | `done` | true when the call passed `done` as `true`, `1` or `"true"`/`"yes"`; false when absent, `false`, `0`, `"false"`/`"no"`, or anything else (which the tool result reports as ignored); false for plain text |
 | `via` | `tool`, a `reply` call; `text`, a turn of plain text (its `eta_min` null, `done` false, `item` null); absent before plain-text replies were recorded |
+| `gaia2_user` | a Gaia2 session only: true for a `reply` to #1, which also went to Gaia2's user (the scenario's `AgentUserInterface`) and is judged with the agent's other actions; plain text naming #1 is not written |
 
 With `interactive.require_eta`, a reply to a bug with no usable `eta_min` and
 without `done: true` is refused (an errored tool record), so every bug reply
@@ -380,6 +394,26 @@ Interactive episodes add:
 | `n_timers`, `n_timers_fired`, `n_timers_delivered`, `n_timer_interrupts` | response timers (`timers.jsonl` records), those whose time came (`t_fire` <= `t_end`: fired, whether delivered or then cancelled by a reply or the session's end), those delivered, and LLM calls a timer interrupted (`interrupt_cause` `timer`); absent in episodes written before they existed |
 | `n_elided_results` | older tool outputs, subagent reports, turns kept from timer interrupts and reasoning replaced or dropped to stay within `max_context_chars` |
 | `end_kill` | `{ok, n_killed, error}` of killing the commands left running when the session ended (harbor runs only) |
+| `gaia2` | a Gaia2 session: `{scenario_id, world_start, nb_turns, n_env_events, n_oracle_events, n_read_tools, n_write_tools, verbosity}` |
+| `gaia2_env` | a Gaia2 session: the ARE settings of the environment it ran with (`DEMO_FS_PATH`, `HF_HUB_OFFLINE` when set) |
+| `gaia2_success_hard` | a Gaia2 session: the session's hard verdict (`gaia2_verdict.json`'s `success` as written then) |
+
+A Gaia2 session's `agent/` also has:
+
+- `gaia2_events.json`: `{version, scenario_id, world_start, session_t0, offset (wall minus world time), duration,
+  verbosity, turn_failures, events}`, `turn_failures` being the multi-turn checks that failed (`turn k failed the
+  hard checks at +Ts: ...`) or raised (`turn k: the hard checks raised at +Ts: Type: message`), `events` being the world's completed events as ARE exports them (its
+  `ExportedCompletedEvent`), from which `gaia2-judge` judges the session again.
+- `gaia2_verdict.json`: `{version, judge (hard or llm), judge_model, success (null: not judged, or the judge raised: `error` says why), rationale (the
+  first failed turn's), error, n_turns, turns [{success, rationale}], n_oracle_events, n_matched, matches,
+  turn_failures (as in the events), judged_at, scenario_id}`, `matches` one per reference action of the agent: `{oracle_event_id,
+  tool, turn, agent_event_id (the agent's action the judge paired with it, or null), agent_t (its wall time),
+  oracle_rel_sec (the reference's delay after the events it follows), time_checked (the judge checked its time:
+  a delay over 1 s)}`. `gaia2-judge` writes judge `llm` here (with `judge_temperature`) and moves the session's
+  own to `gaia2_verdict_hard.json`.
+- harbor's `verifier/eval.json`: `{subtasks: [{subtask_id: <scenario id>, resolved}], visible_ok: true, judge}`;
+  the rewards: `reward` and `n_resolved` (1 for a success), `visible_ok` 1, `grader_failed` (1: no verdict),
+  `judge_llm`, and after `gaia2-judge` `reward_hard`.
 
 ## Sweep files
 
@@ -756,6 +790,16 @@ sessions stratified by task (2000 resamples).
 | `urgent_n_pairs`, `urgent_n_decisive` | those pairs, and those not 0.5 |
 | `urgent_order`, `twin_order` | `urgency.csv`'s L2 rows' `order` and `twin_order`, weighted by their `n_order_pairs` |
 | `urgent_fixed_240`, `urgent_fixed_480`, `twin_fixed_240`, `twin_fixed_480` | the share of the timed urgent bugs fixed within 240 s and 480 s, and of their timed L2 twins (each once) |
+
+### `gaia2.csv` and `gaia2_conditions.csv`: Gaia2 sessions (only when the jobs have one)
+
+One row per Gaia2 session (`gaia2.csv`: its verdict, the judge's matches, the
+first reply to the task, the notifications and their delivery delay) and per
+(sweep, condition) over the valid ones (`gaia2_conditions.csv`: the success
+rate with its Wilson interval, hard and newest, and the medians). Columns:
+`subagents_bench/analysis/gaia2.py`'s module docstring. The other tables read a
+Gaia2 session as a SWE-sweep session at L0 with one bug (the scenario) whose
+fix is the verdict.
 
 ### `clock_contrasts.csv` (`python -m subagents_bench.analysis.clocks DIR --batch interval=SWEEP[,SWEEP] --batch event=SWEEP`)
 
