@@ -70,6 +70,11 @@ CONNECTK_HANDOUTS = {
                     ("handout_v2/clone.py", "/workspace/clone.py"), ("handout_v2/bots.json", "/workspace/bots.json"), ("handout_v2/model.py", "/workspace/model.py"),
                     ("handout_v2/model.py", "/usr/local/share/connectk/model.py"),
                     ("handout/submit", "/usr/local/bin/submit")), ("/workspace/train.py",)),
+    "handout_v3": ((("handout_v3/gen_data.py", "/workspace/gen_data.py"),
+                    ("handout_v3/clone.py", "/workspace/clone.py"), ("handout_v3/bots.json", "/workspace/bots.json"),
+                    ("handout_v3/model.py", "/workspace/model.py"),
+                    ("handout_v3/model.py", "/usr/local/share/connectk/model.py"),
+                    ("handout/submit", "/usr/local/bin/submit")), ("/workspace/train.py",)),
 }
 CONNECTK_START = """set -e
 d={d}; mkdir -p "$d/submissions"
