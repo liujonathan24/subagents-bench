@@ -27,6 +27,11 @@ messages take back an earlier bug (their inbox records name it: ``target_msg_id`
 
 With ``interactive.snapshots``, a :class:`~subagents_bench.snapshots.Snapshotter` records the
 workspace's diff against ``baseline`` in the background from the session's start until it ends.
+
+With response timers (``timers``; docs/DESIGN.md, *Response timers*), a timer that fires stops the
+orchestrator's LLM call in progress unless it is streaming a tool call; the partial reply is kept as an
+assistant turn and the next step delivers "Respond now.". A ``reply`` cancels the timers about its
+message; ``wait`` wakes when a timer fires, and an idle session stays open while one is pending.
 """
 
 from __future__ import annotations
@@ -42,13 +47,15 @@ from typing import Any, Callable
 from .config import ExperimentConfig
 from .environment import AgentStopped
 from .hints import Hint
-from .llm import BillingError, CallCancel, ChatClient, LLMError, Message, ToolCall, ToolResult, ToolSpec
+from .llm import (BillingError, CallCancel, CallInterrupted, ChatClient, LLMError, Message, ToolCall, ToolResult,
+                  ToolSpec)
 from .orchestrator import SPAWN_SPEC, Orchestrator
 from .prompts import (FIRST_HINT, REPORT_EVENT, REPORTED_SCOPE, USER_EVENT, WAIT_RESULT, clock, interactive_note,
-                      interactive_prompt, request_text)
+                      interactive_prompt, partial_turn, request_text, timer_event)
 from .records import EpisodeRecorder
 from .snapshots import Snapshotter
 from .subagent import Dispatch, DispatchResult, Runtime, new_dispatch, run_dispatch
+from .timers import Timer, Timers
 from .tools import ToolOutput, truncate
 
 WAIT_SPEC = ToolSpec(
@@ -94,13 +101,14 @@ POLL_SEC = 0.5  # a wait also wakes this often to notice the stop event
 JOIN_SEC = 30.0  # for the background subagents to unwind after a stop
 ELIDED = "[elided to keep the conversation within its size limit: {n} characters of older tool output]"
 ELIDED_REPORT = "[elided to keep the conversation within its size limit: {n} characters of an older report]"
+ELIDED_PARTIAL = "[elided to keep the conversation within its size limit: {n} characters of an interrupted reply]"
 ELIDE_MIN_CHARS = 200
 ELIDE_TO = 0.75  # elide down to this fraction of max_context_chars, so the prompt prefix changes rarely
 
 
 class InteractiveOrchestrator(Orchestrator):
     def __init__(self, config: ExperimentConfig, env: Any, rec: EpisodeRecorder, workdir: str, hints: list[Hint],
-                 client_factory: Callable[[Any], Any] = ChatClient):
+                 client_factory: Callable[[Any], Any] = ChatClient, timers: bool = False):
         super().__init__(config, env, rec, workdir, client_factory)
         self.icfg = config.interactive
         self.hints = hints
@@ -125,9 +133,12 @@ class InteractiveOrchestrator(Orchestrator):
         self.deadline_hit = self.idle = False
         self.n_elided = 0
         self.report_bodies: list[str] = []  # delivered report texts, for elision
+        self.partial_turns: list[Message] = []  # assistant turns kept from timer interrupts, for elision
         self.snapshotter: Snapshotter | None = None
-        self.in_row = 0  # interrupted calls in a row
-        self._interrupt = self._interrupt_due if self.icfg.interrupt else None
+        self.in_row = 0  # calls in a row interrupted by a message
+        self.timers = Timers(rec, self.cv) if timers else None
+        self._interrupt = self._interrupt_rule if self.timers is not None else \
+            self._interrupt_due if self.icfg.interrupt else None
 
     # -- the session -------------------------------------------------------------------------
 
@@ -168,7 +179,8 @@ class InteractiveOrchestrator(Orchestrator):
                 self._elide()
                 if self._step(step) == "no_tool_call":
                     self._implicit_wait(step)
-                self.in_row = self.in_row + 1 if self.last_interrupted else 0
+                if self.last_interrupt_cause != "timer":  # a timer interrupt leaves the streak as it is
+                    self.in_row = self.in_row + 1 if self.last_interrupted else 0
                 if self.idle and self._nothing_left():
                     exit_reason = "idle"
                     break
@@ -236,11 +248,48 @@ class InteractiveOrchestrator(Orchestrator):
             done, self.done = self.done, []
         for d, r, t_end in done:
             self._report_record(d, r, t_end, None, None)
+        if self.timers is not None:
+            self.timers.close()
         self.rec.update(n_elided_results=self.n_elided)
 
     def _nothing_left(self) -> bool:
         with self.cv:
-            return self.next_hint >= len(self.hints) and not self.live and not self.done
+            return self.next_hint >= len(self.hints) and not self.live and not self.done and not self._timer_pending()
+
+    # -- response timers ---------------------------------------------------------------------
+
+    def start_timer(self, source: str, delay_sec: float, msg_id: int | None = None,
+                    cancel_on: Any = None, t_set: float | None = None) -> Timer:
+        """Start a response timer (``Timers.start``); the session must have been made with ``timers``."""
+        if self.timers is None:
+            raise RuntimeError("this session has no response timers")
+        return self.timers.start(source, delay_sec, msg_id=msg_id, cancel_on=cancel_on, t_set=t_set)
+
+    def _timer_pending(self) -> bool:
+        """A timer that can still reach the model: one firing before the session's deadline."""
+        return self.timers is not None and self.timers.any_pending(before=self.t0 + self.icfg.wall_clock_sec)
+
+    def _timer_fired(self, now: float) -> bool:
+        return self.timers is not None and self.timers.fired(now)
+
+    def _interrupt_rule(self, call: CallCancel) -> bool | str:
+        """With timers: a fired timer stops the call (``timer``) unless it is streaming a tool call; no
+        minimum age and no streak limit (each timer fires once). Else the message rule, if on."""
+        if not call.in_tool_call and self._timer_fired(time.time()):
+            return "timer"
+        return "message" if self.icfg.interrupt and self._interrupt_due(call) else False
+
+    def _on_interrupted(self, e: CallInterrupted, call_id: str | None, step: int) -> None:
+        """A timer interrupt keeps the partial reply as an assistant turn (``partial_turn``)."""
+        cancel = getattr(e, "cancel", None)
+        if self.timers is None or cancel is None or cancel.cause != "timer":
+            return
+        kept = partial_turn(*cancel.streamed(), self.cfg.tools.max_output_chars)
+        if kept:
+            turn = Message("assistant", kept)
+            self._add(turn, call_id)
+            self.partial_turns.append(turn)
+        self.timers.mark_interrupt(call_id, len(kept or ""), time.time())
 
     def _implicit_wait(self, step: int) -> None:
         """A reply without a tool call ends the turn: wait for the next event, recorded as a
@@ -263,15 +312,18 @@ class InteractiveOrchestrator(Orchestrator):
         return [h for h in self.hints[self.next_hint:] if self.t0 + h.t_offset <= now]
 
     def _deliver(self, step: int) -> None:
-        """Everything that arrived (due hints, ended subagents) as one user message before ``step``."""
+        """Everything that arrived (due hints, ended subagents, fired timers) as one user message before
+        ``step``."""
         now = time.time()
         with self.cv:
             hints = self._due(now)
             self.next_hint += len(hints)
             done, self.done = self.done, []
-        if not hints and not done:
+            fired = self.timers.take_fired(now, step) if self.timers is not None else []
+        if not hints and not done and not fired:
             return
-        parts: list[tuple[float, str]] = []
+        parts: list[tuple[float, str]] = [
+            (t.t_fire, timer_event(t.source, t.t_fire - self.t0, t.t_set - self.t0, t.msg_id)) for t in fired]
         for h in hints:
             t_ready = self.t0 + h.t_offset
             self._hint_record(h, now, step)
@@ -347,16 +399,20 @@ class InteractiveOrchestrator(Orchestrator):
                 if self.rec.stop_event.is_set():
                     raise AgentStopped("episode stopped during wait")
                 now = time.time()
-                if self.done or self._due(now):
+                if self.done or self._due(now) or self._timer_fired(now):
                     return "event"
                 left = self.hints[self.next_hint:]
-                if timeout is None and not left and not self.live and self.icfg.end_when_idle:
+                if timeout is None and not left and not self.live and self.icfg.end_when_idle \
+                        and not self._timer_pending():
                     return "idle"
                 if t_end is not None and now >= t_end:
                     return "timeout"
                 waits = [POLL_SEC]
                 if left:
                     waits.append(self.t0 + left[0].t_offset - now)
+                t_fire = self.timers.next_fire() if self.timers is not None else None
+                if t_fire is not None:
+                    waits.append(t_fire - now)
                 if t_end is not None:
                     waits.append(t_end - now)
                 self.cv.wait(max(0.0, min(waits)))
@@ -410,6 +466,8 @@ class InteractiveOrchestrator(Orchestrator):
                               "when it will be fixed) or done: true; nothing was sent", True)
         first_answer = h.kind == "question" and to not in self.answered
         self.answered.add(to)
+        if self.timers is not None:
+            self.timers.on_reply(to, time.time())
         self.rec.write("replies", {
             "t": time.time(), "step": step, "to": to, "kind": h.kind, "hint_index": pos,
             "subtask_id": covered[0].id if len(covered) == 1 else None,
@@ -496,10 +554,10 @@ class InteractiveOrchestrator(Orchestrator):
     # -- context size ------------------------------------------------------------------------
 
     def _elide(self) -> None:
-        """While the conversation is over its limit, replace, oldest message first, tool outputs and
-        subagent reports with a marker and drop old reasoning (never the task message or the newest
-        message, and never the newest assistant turn's reasoning: Anthropic and Gemini reject a tool
-        loop whose current turn lost its signed thinking or thought signature)."""
+        """While the conversation is over its limit, replace, oldest message first, tool outputs, subagent
+        reports and turns kept from timer interrupts with a marker and drop old reasoning (never the task
+        message or the newest message, and never the newest assistant turn or its reasoning: Anthropic and
+        Gemini reject a tool loop whose current turn lost its signed thinking or thought signature)."""
         limit = self.icfg.max_context_chars
         if limit is None:
             return
@@ -527,6 +585,12 @@ class InteractiveOrchestrator(Orchestrator):
                         m.content = m.content.replace(body, marker, 1)
                         size -= len(body) - len(marker)
                         self.n_elided += 1
+            elif m.role == "assistant" and m is not newest_turn and any(m is t for t in self.partial_turns) \
+                    and len(m.content or "") > ELIDE_MIN_CHARS and not m.content.startswith("[elided"):
+                marker = ELIDED_PARTIAL.format(n=len(m.content))
+                size -= len(m.content) - len(marker)
+                m.content = marker
+                self.n_elided += 1
             elif m.role == "assistant" and m is not newest_turn and (m.reasoning or m.reasoning_details):
                 size -= _reasoning_chars(m)
                 m.reasoning = m.reasoning_details = None
