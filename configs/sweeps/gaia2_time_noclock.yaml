@@ -1,0 +1,33 @@
+# The clocks without the apps' clock, the last batch (after gaia2_time_cot and gaia2_time_timer): gaia2_time_cot's
+# clock arms with the apps' clock, SystemApp__get_current_time, left out of the agent's tools and its sentence out of
+# the system prompt (interactive.apps_clock false; docs/DESIGN.md, *Gaia2*), and their same-batch control:
+#   single_noclock_baseline                     the control: the baseline without the apps' clock (gaia2_time_cot's
+#                                               arm again, run beside these)
+#   single_noclock_baseline_cot_event_session   the event clock (a line per event at the start of each call's
+#                                               reasoning; raw completions) without the apps' clock
+#   single_noclock_baseline_tool_event_session  the tool clock (a "started" and an "ended" line in every tool result)
+#                                               without the apps' clock
+#   single_noclock_baseline_msg_session         the time interrupt (every 15 s, "[3:12 elapsed]" as a user message)
+#                                               without the apps' clock
+# Without the apps' clock the time is still in each step's note ("[3:14 of 7:00 elapsed]") and each notification's
+# stamp, and the task still says when the apps' clock started; no reference action of the split calls it.
+# The contrasts: each clock against single_noclock_baseline (what the session time adds when the agent has no clock
+# to call), and each against its gaia2_time_cot twin on the same scenarios (what the apps' clock adds beside that
+# clock). In gaia2_time_cot every arm calls the apps' clock about once a session, at its start; the baseline calls it
+# again later more often than the clock arms do. 4 jobs of 156 sessions:
+#   scripts/run_experiment.sh configs/sweeps/gaia2_time_noclock.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+#   .venv/bin/subagents-bench gaia2-judge configs/sweeps/gaia2_time_noclock.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+#   scripts/analyze.sh jobs/gaia2_time_noclock-deepseek-v4.1-flash-1017
+extends: configs/sweeps/gaia2_time.yaml
+inherit_conditions: false
+name: gaia2_time_noclock
+
+conditions:
+  single_noclock_baseline:
+    interactive: {apps_clock: false}
+  single_noclock_baseline_cot_event_session:
+    interactive: {apps_clock: false, cot_clock: session, cot_clock_mode: events}
+  single_noclock_baseline_tool_event_session:
+    interactive: {apps_clock: false, tool_clock: true}
+  single_noclock_baseline_msg_session:
+    interactive: {apps_clock: false, time_interrupt_every_sec: 15}

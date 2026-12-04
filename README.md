@@ -887,6 +887,8 @@ scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
 | `gaia2_time_cot.yaml` | the time since the session started: `single_baseline`, `single_baseline_cot_event_session` (a line per event at the start of each call's reasoning) , `single_baseline_tool_event_session` (the tool clock: each tool result opens with its call's "started" line and closes with its "ended" line) , `single_baseline_msg_session` (the time interrupt: every 15 s, the time as a user message, which stops the model's reasoning or ends its wait) and `single_noclock_baseline` (the baseline without the apps' clock, `SystemApp__get_current_time`) |
 | `gaia2_time_smoke.yaml` | the five conditions of `gaia2_time_cot.yaml` on a single-turn and a two-turn scenario |
 | `gaia2_time_interrupt_smoke.yaml` | the time interrupt every 15, 30 and 60 s on the same two scenarios, to choose its X |
+| `gaia2_time_noclock.yaml` | the last batch: the clock arms of `gaia2_time_cot.yaml` without the apps' clock (`single_noclock_baseline_cot_event_session`, `single_noclock_baseline_tool_event_session`, `single_noclock_baseline_msg_session`) and their same-batch control, `single_noclock_baseline` |
+| `gaia2_time_noclock_smoke.yaml` | its four conditions on the same two scenarios |
 
 The session writes the verdict of Gaia2's judge without its LLM checks, which
 is the trial's reward until `gaia2-judge SPEC` adds the LLM checks of the text

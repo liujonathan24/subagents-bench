@@ -5,6 +5,7 @@ tasks are there, the real world and judge on one scenario."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import threading
 import time
@@ -553,6 +554,23 @@ def test_gaia2_specs_and_harbor_command():
             assert i.respond_within_sec is None
             assert setting_level(c)[1] == "L0" and clock_of(c)[2] == (None if c in no_clock else "session")
             assert setting_level(c)[0] == no_clock.get(c, setting_level(c)[0])
+    # the last batch: the clock arms without the apps' clock, and their control
+    noclock_arms = {c.replace("single_", "single_noclock_", 1): v for c, v in arms.items() if c != "single_noclock_baseline"}
+    for name, n_tasks in (("gaia2_time_noclock", 156), ("gaia2_time_noclock_smoke", 2)):
+        spec = sweep.load_spec(REPO / f"configs/sweeps/{name}.yaml")
+        assert len(spec.tasks) == n_tasks and spec.judge == s.judge
+        assert {c: (cfg.interactive.cot_clock, cfg.interactive.cot_clock_mode, time_channel(cfg.interactive))
+                for c, cfg in spec.configs.items()} == noclock_arms
+        cot = sweep.load_spec(REPO / "configs/sweeps/gaia2_time_cot.yaml")
+        for c, cfg in spec.configs.items():
+            i = cfg.interactive
+            assert i.apps_clock is False and i.world == "gaia2" and i.wall_clock_sec == 420 and cfg.topology == "single"
+            twin = cot.configs["single_baseline" + c.removeprefix("single_noclock_baseline")]  # its gaia2_time_cot arm
+            assert dataclasses.replace(i, apps_clock=True) == twin.interactive
+            assert dataclasses.replace(cfg, interactive=twin.interactive, name=twin.name) == twin  # nothing else
+            assert setting_level(c) == (setting_level(c)[0], "L0") and clock_of(c)[0] == "single_noclock"
+            assert clock_of(c)[1:] == ((None, None) if c == "single_noclock_baseline" else clock_of(
+                "single_baseline" + c.removeprefix("single_noclock_baseline"))[1:])
     assert not (REPO / "configs/sweeps/gaia2_time_timer.yaml").exists()
     smoke = sweep.load_spec(REPO / "configs/sweeps/gaia2_time_interrupt_smoke.yaml")  # the time interrupt's X
     assert {c: cfg.interactive.time_interrupt_every_sec for c, cfg in smoke.configs.items()} == {
