@@ -1498,7 +1498,8 @@ the verifier.
 (Meta's ARE simulator, `meta-agents-research-environments` 1.2.0, the `gaia2`
 extra) in place of a SWE-sweep task, with one agent alone in place of
 final_levels' settings: `topology: single` with every app tool, as Gaia2's own
-agent runs. The only messages that ask for anything are the scenario's own,
+agent runs (`interactive.apps_clock: false` leaves out one, the apps' clock,
+below). The only messages that ask for anything are the scenario's own,
 its task (#1) and the apps' notifications, so it has no levels: config refuses
 status checks, questions, response timers, the message interrupt, subagents
 and a restricted tool set in a world (*Not supported* below). The clocks in
@@ -1542,7 +1543,7 @@ tool that never reaches the apps (`gaia2_time_cot`'s `single_noclock_baseline`:
 what the clock the baseline calls about once a session, near its start, adds;
 the time stays in each step's note and each notification, and no reference
 action of the time split calls it; `gaia2_time_noclock` runs the clock arms
-without it, with that arm again as their control). Every call goes through one lock that ARE's
+and the hurry-up without it, with that arm again as their control). Every call goes through one lock that ARE's
 tick also takes; an app's error is the tool's result. Harbor runs it with `-e
 subagents_bench.harness.gaia2:NullEnvironment` (no container) and `--verifier
 ...:Gaia2Verifier`, which the sweep passes for `harbor.environment: gaia2`.

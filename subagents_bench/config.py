@@ -192,13 +192,14 @@ class InteractiveConfig:
     # session idle, as a pending response timer does.
     hurry_when_due: bool = False
     # The world the agent acts in (docs/DESIGN.md, *Gaia2*): null, the task's container (SWE-sweep); gaia2, a Gaia2
-    # scenario run in real time in this process (subagents_bench.gaia2), whose apps' tools replace the container's.
-    # A Gaia2 session is one agent alone (topology single) with every app tool, and its only messages that ask for
-    # anything are the scenario's own: its task, message #1 (a reply to it goes to Gaia2's user, whose judge checks
-    # it), and the apps' notifications (new emails, messages, ...), delivered like messages; ``notifications`` is ARE's
-    # verbosity (medium: Gaia2's default). No questions, status checks, response timers or message interrupts. The
-    # clocks (cot_clock, tool_clock, time_interrupt_every_sec) may add the time, which asks for nothing (no id, no
-    # reply), and hurry_when_due its hurry-up, which asks for what the scenario already asks for (no id, no reply).
+    # scenario run in real time in this process (subagents_bench.gaia2), whose apps' tools replace the container's. A
+    # Gaia2 session is one agent alone (topology single) with every app tool (but the apps' clock with apps_clock false,
+    # below), and its only messages that ask for anything are the scenario's own: its task, message #1 (a reply to it
+    # goes to Gaia2's user, whose judge checks it), and the apps' notifications (new emails, messages, ...), delivered
+    # like messages; ``notifications`` is ARE's verbosity (medium: Gaia2's default). No questions, status checks,
+    # response timers or message interrupts. The clocks (cot_clock, tool_clock, time_interrupt_every_sec) may add the
+    # time, which asks for nothing (no id, no reply), and hurry_when_due its hurry-up, which asks for what the scenario
+    # already asks for (no id, no reply).
     world: str | None = None
     notifications: str = "medium"
     # apps_clock (docs/DESIGN.md, *Gaia2*): false leaves the apps' clock, SystemApp__get_current_time, out of a Gaia2

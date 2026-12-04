@@ -890,8 +890,8 @@ scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
 | `gaia2_time_interrupt_smoke.yaml` | the time interrupt every 15, 30 and 60 s on the same two scenarios, to choose its X |
 | `gaia2_time_timer.yaml` | the hurry-up: `single_baseline` and `single_wait_cap`, where a wait ends once an action of the reference is due and not done (5 to 20 s after its due time, once per action) and the harness sends "Hurry up: do now whatever is due." |
 | `gaia2_time_timer_smoke.yaml` | its two conditions on the same two scenarios |
-| `gaia2_time_noclock.yaml` | the last batch: the clock arms of `gaia2_time_cot.yaml` without the apps' clock (`single_noclock_baseline_cot_event_session`, `single_noclock_baseline_tool_event_session`, `single_noclock_baseline_msg_session`) and their same-batch control, `single_noclock_baseline` |
-| `gaia2_time_noclock_smoke.yaml` | its four conditions on the same two scenarios |
+| `gaia2_time_noclock.yaml` | the last batch: the clock arms of `gaia2_time_cot.yaml` and the hurry-up of `gaia2_time_timer.yaml` without the apps' clock (`single_noclock_baseline_cot_event_session`, `single_noclock_baseline_tool_event_session`, `single_noclock_baseline_msg_session`, `single_noclock_wait_cap`) and their same-batch control, `single_noclock_baseline` |
+| `gaia2_time_noclock_smoke.yaml` | its five conditions on the same two scenarios |
 
 The session writes the verdict of Gaia2's judge without its LLM checks, which
 is the trial's reward until `gaia2-judge SPEC` adds the LLM checks of the text

@@ -677,11 +677,19 @@ def test_gaia2_specs_and_harbor_command():
         spec = sweep.load_spec(REPO / f"configs/sweeps/{name}.yaml")
         assert len(spec.tasks) == n_tasks and spec.judge == s.judge
         assert {c: (cfg.interactive.cot_clock, cfg.interactive.cot_clock_mode, time_channel(cfg.interactive))
-                for c, cfg in spec.configs.items()} == noclock_arms
+                for c, cfg in spec.configs.items() if c != "single_noclock_wait_cap"} == noclock_arms
         cot = sweep.load_spec(REPO / "configs/sweeps/gaia2_time_cot.yaml")
+        timer = sweep.load_spec(REPO / "configs/sweeps/gaia2_time_timer.yaml")
+        assert {c: cfg.interactive.hurry_when_due for c, cfg in spec.configs.items()} == {
+            **{c: False for c in noclock_arms}, "single_noclock_wait_cap": True}
         for c, cfg in spec.configs.items():
             i = cfg.interactive
             assert i.apps_clock is False and i.world == "gaia2" and i.wall_clock_sec == 420 and cfg.topology == "single"
+            if c == "single_noclock_wait_cap":  # the hurry-up's twin is gaia2_time_timer's
+                twin = timer.configs["single_wait_cap"]
+                assert dataclasses.replace(i, apps_clock=True) == twin.interactive
+                assert dataclasses.replace(cfg, interactive=twin.interactive, name=twin.name) == twin
+                continue
             twin = cot.configs["single_baseline" + c.removeprefix("single_noclock_baseline")]  # its gaia2_time_cot arm
             assert dataclasses.replace(i, apps_clock=True) == twin.interactive
             assert dataclasses.replace(cfg, interactive=twin.interactive, name=twin.name) == twin  # nothing else

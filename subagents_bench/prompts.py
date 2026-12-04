@@ -620,10 +620,11 @@ def time_channel_note(channel: str | None, t0: float, every_sec: float | None = 
 
 
 # Gaia2 (interactive.world gaia2; docs/DESIGN.md, *Gaia2*): the user's apps, Meta's ARE simulator, in place of a
-# container, and one agent alone with every app tool. The task's instruction.md (gaia2.tasks.INSTRUCTION) describes
-# the apps and their clock; the request is message #1. The only messages that ask for anything are the scenario's
-# own: the request and the apps' notifications (no questions, status checks or response timers); the clocks
-# (cot_clock_note, cot_events_note, time_channel_note) may add the time, which asks for nothing.
+# container, and one agent alone with every app tool (but the apps' clock with interactive.apps_clock false). The task's
+# instruction.md (gaia2.tasks.INSTRUCTION) describes the apps and their clock; the request is message #1. The only
+# messages that ask for anything are the scenario's own: the request and the apps' notifications (no questions, status
+# checks or response timers); the clocks (cot_clock_note, cot_events_note, time_channel_note) may add the time, which
+# asks for nothing.
 GAIA2_INTERACTIVE = """\
 You are an autonomous agent working for a user in a session with them: you act in the user's apps through tools. \
 The user's request is in the first user message. The user does not answer questions. When the session ends, what \
@@ -660,8 +661,8 @@ HURRY_UP = "Hurry up: do now whatever is due."
 
 
 def gaia2_interactive_prompt(cfg: ExperimentConfig) -> str:
-    """The agent's system prompt in a Gaia2 world: one agent alone with every app tool, `wait` and `reply` (config
-    checks all three)."""
+    """The agent's system prompt in a Gaia2 world: one agent alone with every app tool (but the apps' clock and its
+    sentence with ``interactive.apps_clock`` false), `wait` and `reply` (config checks the topology and the tools)."""
     i = cfg.interactive
     lines = [GAIA2_APPS_LINE + (GAIA2_APPS_CLOCK if i.apps_clock else ""), WAIT_LINE.format(until=GAIA2_UNTIL),
              REPLY_LINE]
