@@ -10,6 +10,9 @@
 #            starting and ending), at its time since the session started
 #   posts    every 15 s the harness stops the model's generation, in any part of it (thinking, text or a tool call),
 #            and posts "Time: +HH:MM:SS since the session started."; a post during a command comes when it ends
+#   clock    a `clock` tool and nothing else: a call returns the minutes of the session that remain ("6.3 minutes
+#            remaining."). The fair version of base: the time is there, but only if the agent asks for it. Added
+#            after the first 15 sessions; it runs from configs/sweeps/connectk_time_clock.yaml.
 # One budget, 10 minutes (the budget factor of the first plan is dropped). One model, DeepSeek V4.1 Flash on Prime
 # (the event clock renders its prompt through Prime's raw completions). 3 conditions x 5 rounds = 15 sessions.
 name: connectk_time
@@ -56,3 +59,4 @@ conditions:
   base:   {}
   events: {interactive: {cot_clock: session, cot_clock_mode: events}}
   posts:  {interactive: {time_post_every_sec: 15}}
+  clock:  {interactive: {clock_tool: true}}

@@ -76,9 +76,51 @@ def machine() -> dict:
             "cpu_model": _sh("grep -m1 'model name' /proc/cpuinfo | cut -d: -f2") or _sh("sysctl -n machdep.cpu.brand_string")}
 
 
+def proc_stat() -> list[int]:
+    """The first line of /proc/stat (user nice system idle iowait irq softirq steal ...), [] off Linux."""
+    try:
+        return [int(x) for x in pathlib.Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:]]
+    except (OSError, ValueError):
+        return []
+
+
+def steal_share(a: list[int], b: list[int]) -> float | None:
+    """The share of the machine's CPU time that the host gave to others (steal) between two proc_stat()s."""
+    if len(a) < 8 or len(b) < 8:
+        return None
+    d = [y - x for x, y in zip(a[:8], b[:8])]
+    return d[7] / sum(d) if sum(d) else None
+
+
 def cpu_seconds() -> float:
     r = resource.getrusage(resource.RUSAGE_SELF)
     return r.ru_utime + r.ru_stime
+
+
+def variants(n: int, seed: int, styles: dict) -> dict[str, dict]:
+    """n opponents made from the given bots by random changes to their settings: attack and defense weights and
+    the temperature scaled by about x0.5 to x2, epsilon, p_block and lookahead moved a little, and the node
+    budget of threats changed. No new kind of play (no mirror, no center preference): only the given bots' own
+    settings move, so the held-out bots stay unseen."""
+    import random
+    rng, out = random.Random(1000 + seed), {}
+    for i in range(n):
+        name = GIVEN[i % len(GIVEN)]
+        st = {k: (list(v) if isinstance(v, (list, tuple)) else v) for k, v in styles[name].items()}
+        for k in ("attack", "defense"):
+            if k in st:
+                f = [rng.lognormvariate(0, 0.35) for _ in st[k]]
+                st[k] = [x * g for x, g in zip(st[k], f)]
+        for k in ("temperature", "stack"):
+            if k in st:
+                st[k] *= rng.lognormvariate(0, 0.4)
+        for k, lo, hi in (("epsilon", 0.0, 0.5), ("p_block", 0.2, 1.0), ("lookahead", 0.0, 1.0), ("low", 0.0, 1.0)):
+            if k in st:
+                st[k] = min(hi, max(lo, st[k] + rng.uniform(-0.2, 0.2)))
+        if "max_nodes" in st:
+            st["max_nodes"] = int(st["max_nodes"] * rng.choice((0.5, 1, 2, 3)))
+        out[f"var{i}_{name}"] = st
+    return out
 
 
 def main() -> None:
@@ -108,12 +150,23 @@ def main() -> None:
         net_args = {}
     over, net_over = json.loads(os.environ.get("CONFIG") or "{}"), json.loads(os.environ.get("NET") or "{}")
     settings, net_args = {**base, **over}, {**net_args, **net_over}
+    n_var, var_share = int(os.environ.get("VARIANTS", "0")), float(os.environ.get("VARIANT_SHARE", "0.5"))
+    if n_var:  # extra opponents: variants of the given bots, var_share of the bot games, the rest as before
+        var = variants(n_var, seed, BOTS[GAME])
+        BOTS[GAME].update(var)
+        opp = settings.get("opponents") or {n: 1.0 for n in GIVEN}
+        tot = sum(opp.values())
+        settings["opponents"] = {**{k: v * (1 - var_share) / tot for k, v in opp.items()},
+                                 **{k: var_share / n_var for k in var}}
 
     torch.manual_seed(seed)
     net = make_net(**net_args)
+    init = os.environ.get("INIT")
+    if init:  # a warm start: weights of an earlier run (same NET)
+        net.load_state_dict(torch.load(init, map_location="cpu", weights_only=True))
     cfg = Config(game=GAME, eval_every=0, log_every=10, threads=cores, env_threads=max(1, cores - 1), seed=seed,
                  **settings)
-    t0, c0 = time.perf_counter(), cpu_seconds()
+    t0, c0, st0 = time.perf_counter(), cpu_seconds(), proc_stat()
     trainer = Trainer(net, cfg)
     copies = []  # (wall seconds, updates, weights)
     end = t0 + 60 * minutes
@@ -122,7 +175,7 @@ def main() -> None:
         if every:
             copies.append((time.perf_counter() - t0, trainer.update,
                            {k: v.detach().clone() for k, v in net.state_dict().items()}))
-    wall, cpu = time.perf_counter() - t0, cpu_seconds() - c0
+    wall, cpu, steal = time.perf_counter() - t0, cpu_seconds() - c0, steal_share(st0, proc_stat())
 
     t1 = time.perf_counter()
     names = tuple(BOTS[GAME]) + tuple(n for n in HELDOUT if n not in BOTS[GAME])
@@ -143,7 +196,7 @@ def main() -> None:
         "starter": use_starter, "settings": settings, "net_args": net_args, "curve_openings": curve_openings,
         "curve": curve,
         "params": n_parameters(net), "updates": trainer.update, "samples": trainer.samples,
-        "train_seconds": trainer.seconds, "wall_seconds": wall, "cpu_seconds": cpu, "cpu_util": cpu / wall / cores,
+        "train_seconds": trainer.seconds, "wall_seconds": wall, "cpu_seconds": cpu, "cpu_util": cpu / wall / cores, "steal_share": steal,
         "samples_per_s_overall": trainer.samples / wall,
         "samples_per_s_logged": {"mean": float(np.mean(sps)), "min": float(np.min(sps)), "max": float(np.max(sps))},
         "eval_openings": openings, "eval_seconds": eval_s, "scores": scores,
@@ -151,6 +204,9 @@ def main() -> None:
         "history": [{k: r[k] for k in ("update", "samples", "seconds", "samples_per_s", "rollout_s", "learn_s")}
                     for r in trainer.history],
     }
+    result.update(variants=n_var, variant_share=var_share if n_var else 0.0, init=init or None)
+    if os.environ.get("SAVE"):
+        torch.save(net.state_dict(), os.environ["SAVE"])
     out.write_text(json.dumps(result, indent=1))
     print(json.dumps({k: result[k] for k in ("cores", "seed", "opponents", "updates", "samples_per_s_overall",
                                               "handout_score", "given_score", "heldout_score")}))

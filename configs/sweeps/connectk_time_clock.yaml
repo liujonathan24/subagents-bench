@@ -1,0 +1,12 @@
+# The clock-tool arm of the Connect 5 time study (docs/CONNECTK.md): a `clock` tool that returns the minutes that
+# remain, and no other time. It runs at the 3 budgets of the other arms (5, 10 and 20 minutes; the 10-minute arm
+# has the name of the condition in connectk_time.yaml), 5 rounds each = 15 sessions.
+#   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_clock.yaml --jobs-at-once 15
+# Smoke first: connectk_time_clock_smoke.yaml.
+extends: configs/sweeps/connectk_time.yaml
+inherit_conditions: false
+name: connectk_time_clock
+conditions:
+  clock_b1200: {interactive: {wall_clock_sec: 1200, clock_tool: true}}
+  clock:       {interactive: {wall_clock_sec: 600, clock_tool: true}}
+  clock_b300:  {interactive: {wall_clock_sec: 300, clock_tool: true}}

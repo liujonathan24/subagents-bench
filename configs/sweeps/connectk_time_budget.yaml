@@ -1,0 +1,14 @@
+# The budget sweep of the Connect 5 time study (docs/CONNECTK.md): the 3 harness conditions of connectk_time.yaml at
+# 5 and 20 minutes. The 10-minute sweep (connectk_time) is the middle level. 2 budgets x 3 conditions x 5 rounds =
+# 30 sessions. The 20-minute conditions come first, so they start in the first slots.
+#   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_budget.yaml --jobs-at-once 15
+extends: configs/sweeps/connectk_time.yaml
+inherit_conditions: false
+name: connectk_time_budget
+conditions:
+  base_b1200:   {interactive: {wall_clock_sec: 1200}}
+  events_b1200: {interactive: {wall_clock_sec: 1200, cot_clock: session, cot_clock_mode: events}}
+  posts_b1200:  {interactive: {wall_clock_sec: 1200, time_post_every_sec: 15}}
+  base_b300:    {interactive: {wall_clock_sec: 300}}
+  events_b300:  {interactive: {wall_clock_sec: 300, cot_clock: session, cot_clock_mode: events}}
+  posts_b300:   {interactive: {wall_clock_sec: 300, time_post_every_sec: 15}}

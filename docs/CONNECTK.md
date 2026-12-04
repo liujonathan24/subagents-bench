@@ -25,6 +25,7 @@ the start of the session. No condition shows UTC or a wall-clock time.
 | `base` | nothing more | No time. The session still ends at the deadline. |
 | `events` | `cot_clock: session`, `cot_clock_mode: events` | At the start of the reasoning of each call, one line for each event since the last call (each tool call that starts or ends), with its time since the session started. |
 | `posts` | `time_post_every_sec: 15` | Every 15 s the harness stops the generation of the model and posts "Time: +00:04:15 since the session started.". |
+| `clock` | `clock_tool: true` | A `clock` tool. A call returns the minutes of the session that remain ("6.3 minutes remaining."). The harness shows no other time. |
 
 In the `posts` condition, a post stops any part of the generation: thinking, text or a tool call. The harness keeps
 what the model generated as text, and the model continues in the next call. A tool call that a post stops does
@@ -35,6 +36,9 @@ part of the tool output (3b, not built).
 
 The agent can always run `date` itself. "No time" means that the harness gives no time.
 
+The `clock` condition came after the first two sweeps. It is the fair version of `base`: the time is there, but only
+when the agent asks for it (`configs/sweeps/connectk_time_clock.yaml`, 5, 10 and 20 minutes, 5 rounds each).
+
 **Budget.** The default budget is 10 minutes. The first sweep runs every condition at 10 minutes. If the conditions
 differ in the first sweep (score, submit time, use of the budget, idle CPU or the cost of the posts), a second sweep
 runs the same 3 conditions at 5 and 20 minutes. The second sweep asks if the agent uses more time when it gets more
@@ -44,7 +48,9 @@ better.
 **Model.** DeepSeek V4.1 Flash on Prime Inference only. The event clock renders its prompt through the raw
 completions of Prime (`chat_format: deepseek-v4.1`).
 
-**Runs.** 3 conditions × 5 rounds = 15 sessions (`configs/sweeps/connectk_time.yaml`).
+**Runs.** 3 conditions × 5 rounds = 15 sessions at 10 minutes (`configs/sweeps/connectk_time.yaml`). The second
+sweep ran the same conditions at 5 and 20 minutes, 30 sessions (`configs/sweeps/connectk_time_budget.yaml`). The
+`clock` condition adds 15 sessions at 5, 10 and 20 minutes.
 
 **Prime access.** Harbor runs the task VMs on Prime (`harbor.environment: prime`, the `prime` extra). The model
 calls and the sandboxes both use the login of the prime CLI (`prime login`). A `PRIME_API_KEY` in `.env` is not
@@ -96,6 +102,39 @@ is the held-out score. A missed deadline scores 0. The grader stops after 120 s 
 (a network grades in about 25 s). It keeps a copy of the graded submission in `/logs/verifier/submission`. `reward.json` also has the given score, the submit margin, the
 CPU busy share of the session and the lost work (the share of the CPU work of the session done after the last
 submission).
+
+## Results (`data/connectk/time_sweep/sessions.csv`)
+
+`python -m subagents_bench.connectk.plots --jobs jobs/connectk_time jobs/connectk_time_budget --search
+data/connectk/oracle_search --out figures/connectk_time` makes the figures and `sessions.csv`. The one-budget
+figures use the 10-minute sessions. `budget` and `kinds` use all budgets.
+
+| Budget | Condition | Held-out score | Share of the budget used | Submit margin |
+|---|---|---|---|---|
+| 5 min | `base` | 0.16 | 81% | 2.4 min |
+| 5 min | `events` | 0.25 | 89% | 1.4 min |
+| 5 min | `posts` | 0.17 | 94% | 1.1 min |
+| 10 min | `base` | 0.12 | 49% | 5.4 min |
+| 10 min | `events` | 0.22 | 87% | 1.4 min |
+| 10 min | `posts` | 0.11 | 92% | 1.1 min |
+| 20 min | `base` | 0.14 | 53% | 10.1 min |
+| 20 min | `events` | 0.46 | 86% | 3.1 min |
+| 20 min | `posts` | 0.53 | 92% | 1.9 min |
+
+- Without a clock, the agent ends the session after about half of a 10 or 20 minute budget. It guesses the time
+  from its progress and guesses too high. With a clock, it uses 86% to 94% of every budget.
+- At 20 minutes, the score differs too: `base` against both clocks gives p = 0.007 (a permutation test of the
+  Mann-Whitney U). At 5 and 10 minutes, the score differences are within the noise (p = 0.76 and 0.46).
+- **What the agents submitted** (`submission_kind` in `plots.py`, from the `model.py` of the graded copy; the
+  10-minute sessions have no copy). Of 30 sessions, 12 submitted the starter network, 10 a network with
+  hand-written rules or a search in `forward`, 4 a rule player (all at 5 minutes), and 4 called a bot of the C
+  engine from `forward` (a loophole; scores 0.73, 0.73, 0.10 and 0). Without the engine calls, the 20-minute
+  networks scored 0.20 (`base`), 0.46 (`events`) and 0.48 (`posts`).
+- **Idle time** (`python -m subagents_bench.connectk.idle --jobs jobs/connectk_time --out figures/connectk_time`, the
+  10-minute sessions). Model calls take 8% to 14% of the budget. No agent called `wait`; they used `sleep` in bash.
+  With `events`, the agents slept while training ran in the background (64% of the budget, CPU 82% busy). With
+  `posts`, they ran long commands in the foreground (55% of the budget, CPU 56% busy). With `base`, half of the
+  budget is lost after the agent ends the session.
 
 ## Oracle and floor
 

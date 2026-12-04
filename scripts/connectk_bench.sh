@@ -9,7 +9,9 @@
 # given), scores the network against the bots, downloads OUT_DIR/c<cores>_s<seed>.json and the training log, and
 # deletes the sandbox. Needs the prime CLI logged in and the Connect-k checkout (scripts/get_connectk.sh).
 #
-# Passed to the bench (subagents_bench/connectk/bench.py): STARTER, CONFIG, NET, CHECKPOINT_EVERY, CURVE_OPENINGS.
+# Passed to the bench (subagents_bench/connectk/bench.py): STARTER, CONFIG, NET, CHECKPOINT_EVERY, CURVE_OPENINGS,
+# VARIANTS, VARIANT_SHARE. INIT_FILE=PATH uploads weights to start from; SAVE_WEIGHTS=1 downloads the trained
+# weights next to the result (<tag>.pt).
 # IMAGE: the sandbox image (default python:3.11; the task image prime/jonathanliu/connectk-train:v1 has torch, so
 # setup installs nothing). TAG: a prefix for the result names (one oracle setting per TAG).
 #   STARTER=1 CHECKPOINT_EVERY=60 TAG=floor scripts/connectk_bench.sh data/connectk/floor 4 "0 1 2" 20
@@ -20,7 +22,10 @@ OUT="${1:?OUT_DIR}"; CORES_LIST="${2:?CORES}"; SEEDS="${3:?SEEDS}"; MINUTES="${4
 CK="${CONNECTK_DIR:-$ROOT/.cache/connect-k}"
 IMAGE="${IMAGE:-python:3.11}"; TAG="${TAG:-}"
 PASS=""
-for v in STARTER CONFIG NET CHECKPOINT_EVERY CURVE_OPENINGS; do
+INIT_FILE="${INIT_FILE:-}"; SAVE_WEIGHTS="${SAVE_WEIGHTS:-}"
+[ -n "$INIT_FILE" ] && PASS="$PASS INIT=/work/init.pt"
+[ -n "$SAVE_WEIGHTS" ] && PASS="$PASS SAVE=/work/weights.pt"
+for v in STARTER CONFIG NET CHECKPOINT_EVERY CURVE_OPENINGS VARIANTS VARIANT_SHARE; do
   [ -n "${!v:-}" ] && PASS="$PASS $v=$(printf %q "${!v}")"
 done
 export PRIME_DISABLE_VERSION_CHECK=1
@@ -44,6 +49,9 @@ run_one() {
   [ -z "$id" ] && { echo "$tag CREATE_FAILED"; return 1; }
   for i in $(seq 1 20); do prime --plain sandbox upload "$id" "$TAR" /tmp/bench.tgz >/dev/null 2>&1 && break; sleep 5; done
   prime --plain sandbox run "$id" --timeout 900 -- bash -c "$SETUP" > "$OUT/logs/setup_$tag.log" 2>&1
+  if [ -n "$INIT_FILE" ]; then
+    for i in $(seq 1 10); do prime --plain sandbox upload "$id" "$INIT_FILE" /work/init.pt >/dev/null 2>&1 && break; sleep 5; done
+  fi
   grep -q SETUP_OK "$OUT/logs/setup_$tag.log" || echo "$tag SETUP_FAILED"
   prime --plain sandbox run "$id" --timeout 60 -- bash -c "cd /work && CONNECTK_DIR=/work CORES=$c SEED=$s \
     MINUTES=$MINUTES OPPONENTS=$OPPONENTS OUT=/work/result.json$PASS nohup python -m subagents_bench.connectk.bench \
@@ -58,6 +66,7 @@ run_one() {
     sleep 15
   done
   prime --plain sandbox download "$id" /work/train.log "$OUT/logs/train_$tag.log" >/dev/null 2>&1
+  [ -n "$SAVE_WEIGHTS" ] && prime --plain sandbox download "$id" /work/weights.pt "$OUT/$tag.pt" >/dev/null 2>&1
   [ -f "$OUT/$tag.json" ] && echo "$tag done $(date +%H:%M:%S)" || echo "$tag NO_RESULT"
   prime --plain sandbox delete "$id" -y >/dev/null 2>&1 && echo "$tag deleted"
 }

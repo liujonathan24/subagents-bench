@@ -64,9 +64,9 @@ from .hints import Hint, answered_by_text
 from .llm import (BillingError, CallCancel, CallInterrupted, ChatClient, LLMError, Message, ToolCall, ToolResult,
                   ToolSpec)
 from .orchestrator import SPAWN_SPEC, Orchestrator
-from .prompts import (CLOCK_POST, COT_EVENT, FIRST_HINT, REPORT_EVENT, REPORTED_SCOPE, UNKNOWN_TOOL, USER_EVENT,
-                      WAIT_RESULT, WAIT_RESULT_UNTIMED, clock, cot_clock_note, cot_events_note, cot_stamp, hms,
-                      interactive_note, interactive_prompt, partial_turn, request_text, timer_event, untimed)
+from .prompts import (CLOCK_POST, CLOCK_RESULT, COT_EVENT, FIRST_HINT, REPORT_EVENT, REPORTED_SCOPE, UNKNOWN_TOOL,
+                      USER_EVENT, WAIT_RESULT, WAIT_RESULT_UNTIMED, clock, cot_clock_note, cot_events_note, cot_stamp,
+                      hms, interactive_note, interactive_prompt, partial_turn, request_text, timer_event, untimed)
 from .records import EpisodeRecorder
 from .snapshots import Snapshotter
 from .subagent import Dispatch, DispatchResult, Runtime, new_dispatch, run_dispatch
@@ -87,6 +87,11 @@ WAIT_SPEC = ToolSpec(
     {"type": "object", "properties": {"timeout_sec": {"type": "integer", "description": "Longest wait in seconds "
                                                                                        "(default: until something arrives)."}},
      "required": []},
+)
+CLOCK_SPEC = ToolSpec(  # interactive.clock_tool
+    "clock",
+    "Show how many minutes of the session remain.",
+    {"type": "object", "properties": {}, "required": []},
 )
 BACKGROUND_SPAWN_SPEC = ToolSpec(
     "spawn_subagents",
@@ -155,7 +160,8 @@ class InteractiveOrchestrator(Orchestrator):
         reply = BUNDLE_REPLY_SPEC if self.icfg.bundle > 1 else REPLY_SPEC
         wait = TIMED_WAIT_SPEC if self.icfg.task == "connectk" else WAIT_SPEC
         self.specs = specs + ([STOP_SPEC] if self.background and config.subagent.stop_tool else []) + [wait] + \
-            ([reply] if self.icfg.replies else []) + ([SET_TIMER_SPEC] if self.icfg.self_timer else [])
+            ([reply] if self.icfg.replies else []) + ([SET_TIMER_SPEC] if self.icfg.self_timer else []) + \
+            ([CLOCK_SPEC] if self.icfg.clock_tool else [])
         self.sent: dict[int, Hint] = {}  # delivered messages by id, for `reply`
         self.answered: set[int] = set()  # ids replied to
         self.system = interactive_prompt(config, workdir, cores)
@@ -620,6 +626,9 @@ class InteractiveOrchestrator(Orchestrator):
             return self.rec.tool(self.who, step, call_id, tc, lambda: self._set_timer(tc.arguments))
         if tc.name == "stop_subagents" and self.background and self.cfg.subagent.stop_tool:
             return self.rec.tool(self.who, step, call_id, tc, lambda: self._stop_subagents(tc.arguments))
+        if tc.name == "clock" and self.icfg.clock_tool:
+            return self.rec.tool(self.who, step, call_id, tc, lambda: ToolOutput(CLOCK_RESULT.format(
+                min=max(0.0, self.t0 + self.icfg.wall_clock_sec - time.time()) / 60)))
         if tc.name != "wait":
             return super()._tool(tc, step, call_id, groups)
 

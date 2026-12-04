@@ -181,6 +181,9 @@ class InteractiveConfig:
     # once; a `wait` ends for it. A post that comes due while a command runs is delivered after the
     # step, the newest only. null: none.
     time_post_every_sec: float | None = None
+    # clock_tool: a `clock` tool the agent can call; it returns the minutes of the session that remain ("6.3 minutes
+    # remaining."). The harness shows no other time. false: no such tool.
+    clock_tool: bool = False
 
 
 @dataclass
@@ -383,6 +386,8 @@ def _check_timers(i: InteractiveConfig) -> None:
             not 0 <= lead < (v if v is not None else math.inf):
         below = f" and below respond_within_sec ({v:g})" if v is not None else ""
         raise ConfigError(f"interactive.respond_now_lead_sec: expected a number >= 0{below}, got {lead!r}")
+    if not isinstance(i.clock_tool, bool):
+        raise ConfigError(f"interactive.clock_tool: expected true or false, got {i.clock_tool!r}")
     p = i.time_post_every_sec
     if p is not None and (isinstance(p, bool) or not isinstance(p, (int, float)) or not 1 <= p < math.inf):
         raise ConfigError(f"interactive.time_post_every_sec: expected null or a number of seconds >= 1, got {p!r}")

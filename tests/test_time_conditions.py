@@ -114,3 +114,24 @@ def test_prompt_without_time_notes():
     on = interactive_prompt(make_config(interactive={}), "/w")
     off = interactive_prompt(make_config(interactive={"time_notes": False}), "/w")
     assert on.replace("A note after each step shows the time used. ", "") == off
+
+
+def test_clock_tool_returns_the_minutes_left(tmp_path):
+    script = [Reply("", [tc("clock")]), Reply("")]
+    _, r, f = timer_session(tmp_path, script, with_timers=None, interactive={"time_notes": False, "clock_tool": True})
+    assert "clock" in f[ORCH].requests[0]["tools"]
+    out = [x.content for q in f[ORCH].requests for m in q["messages"] for x in (m.tool_results or [])]
+    assert any(o.endswith(" minutes remaining.") for o in out)
+
+
+def test_clock_tool_off_by_default_and_checked():
+    assert make_config(interactive={}).interactive.clock_tool is False
+    with pytest.raises(ConfigError, match="clock_tool: expected true or false"):
+        make_config(interactive={"clock_tool": "yes"})
+
+
+def test_connectk_prompt_lists_the_clock_tool():
+    ck = {"task": "connectk", "time_notes": False, "replies": False, "end_when_idle": True}
+    on = interactive_prompt(make_config(topology="single", interactive={**ck, "clock_tool": True}), "/w")
+    off = interactive_prompt(make_config(topology="single", interactive=ck), "/w")
+    assert "`clock`: show how many minutes" in on and "`clock`" not in off

@@ -467,6 +467,8 @@ To end the session early, reply without a tool call.{posts}
 Relative paths are resolved against your shell's current directory, which starts in {workdir}.
 """
 CONNECTK_WAIT_LINE = "- `wait`: pause for timeout_sec seconds, for example while a command runs in the background."
+CONNECTK_CLOCK_LINE = "- `clock`: show how many minutes of the session remain."  # interactive.clock_tool
+CLOCK_RESULT = "{min:.1f} minutes remaining."
 CONNECTK_POSTS = """
 
 ## Clock
@@ -479,10 +481,12 @@ command runs is shown when the command ends."""
 
 def connectk_prompt(cfg: ExperimentConfig, workdir: str, cores: int) -> str:
     """The system prompt of ``interactive.task: connectk``: no messages, no step notes; with
-    ``time_post_every_sec``, a paragraph about the clock posts. The event clock adds its own paragraph."""
+    ``time_post_every_sec``, a paragraph about the clock posts; with ``clock_tool``, a line for the `clock` tool.
+    The event clock adds its own paragraph."""
     b, i = cfg.budget, cfg.interactive
     lines = [TOOL_LINES[t].format(t=b.command_timeout_sec, tmax=b.max_command_timeout_sec)
-             for t in cfg.orchestrator_tools] + [CONNECTK_WAIT_LINE]
+             for t in cfg.orchestrator_tools] + [CONNECTK_WAIT_LINE] + \
+        ([CONNECTK_CLOCK_LINE] if i.clock_tool else [])
     posts = CONNECTK_POSTS.format(every=i.time_post_every_sec) if i.time_post_every_sec is not None else ""
     return CONNECTK.format(cores=cores, minutes=f"{i.wall_clock_sec / 60:g}", posts=posts, tools="\n".join(lines),
                            workdir=workdir)

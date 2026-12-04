@@ -20,6 +20,7 @@ import argparse
 import csv
 import json
 import math
+import re
 import statistics
 from collections import defaultdict
 from pathlib import Path
@@ -28,10 +29,16 @@ from typing import Any
 from .gap import grade_status, session_score
 from .panel import ELO, GIVEN, HELDOUT
 
-CONDITIONS = ("base", "events", "posts")
-LABEL = {"base": "No clock", "events": "Event clock", "posts": "Clock posts"}
-COLOR = {"base": "#6098FF", "events": "#77B25D", "posts": "#FF8988"}
-MARKER = {"base": "o", "events": "^", "posts": "v"}
+CONDITIONS = ("base", "clock", "events", "posts")
+LABEL = {"base": "No clock", "clock": "Clock tool", "events": "Event clock", "posts": "Clock posts"}
+COLOR = {"base": "#6098FF", "clock": "#B28CFF", "events": "#77B25D", "posts": "#FF8988"}
+MARKER = {"base": "o", "clock": "s", "events": "^", "posts": "v"}
+# What the graded submission is (submission_kind): the starter network, a network with a hand-written search or
+# tactics in forward, a hand-written rule player (no learned layer), or a call into the connectk C engine's bots
+KINDS = ("net", "net+search", "rules", "engine")
+KIND_LABEL = {"net": "Trained network", "net+search": "Network + hand search", "rules": "Rule player",
+              "engine": "Engine call"}
+STARTER_MODEL = Path(__file__).resolve().parent / "handout" / "model.py"
 GREY = "#808080"
 N_GAMES = 50  # per bot: 25 openings, both colors
 
@@ -41,13 +48,35 @@ def style() -> Any:
     import matplotlib.pyplot as plt
     mpl.rcParams.update({"text.usetex": True, "font.family": "sans-serif", "font.sans-serif": "helvetica",
                          "axes.labelsize": 20, "axes.titlesize": 20, "legend.fontsize": 20, "xtick.labelsize": 16,
-                         "ytick.labelsize": 16, "lines.linewidth": 3.0, "lines.markersize": 10})
+                         "ytick.labelsize": 16, "lines.linewidth": 3.0, "lines.markersize": 10,
+                         # tick numbers are math: set it in Helvetica too
+                         "text.latex.preamble": r"\usepackage{helvet}\usepackage{sansmath}\sansmath"})
     return plt
 
 
 def condition(job: str) -> str:
-    """The condition of a job dir ``<sweep>__r<k>__<condition>``, without a ``_smoke`` suffix."""
-    return job.rsplit("__", 1)[-1].removesuffix("_smoke")
+    """The condition of a job dir ``<sweep>__r<k>__<condition>``, without a ``_smoke`` or budget (``_b300``)
+    suffix: the budget is its own column (``budget_min``)."""
+    return re.sub(r"_b\d+$", "", job.rsplit("__", 1)[-1].removesuffix("_smoke"))
+
+
+def submission_kind(folder: Path) -> str | None:
+    """What a graded submission folder holds (KINDS), from its model.py; None without one (the first sweep did
+    not keep a copy)."""
+    m = folder / "model.py"
+    if not m.is_file():
+        return None
+    code = m.read_text()
+    if STARTER_MODEL.is_file() and code == STARTER_MODEL.read_text():
+        return "net"
+    body = "\n".join(x.split("#", 1)[0] for x in code.splitlines())
+    if re.search(r"ck_bot_move|bot_params|ctypes|connectk\.core import[^\n]*\b(Bot|lib)\b|\bBot\(", body):
+        return "engine"
+    if not re.search(r"nn\.(Linear|Conv\dd)", body):
+        return "rules"
+    if re.search(r"threat|search|negamax|alpha.?beta|vcf|tactic|minimax", body, re.I):
+        return "net+search"
+    return "net"
 
 
 def elo_vs(scores: dict[str, float], bots: tuple[str, ...], n: int = N_GAMES) -> float:
@@ -130,6 +159,7 @@ def sessions(jobs: Path) -> list[dict[str, Any]]:
         on_time = [x for x in subs if x <= wall + 2]
         out.append({
             "job": job, "condition": condition(job), "round": int(job.rsplit("__", 2)[1].lstrip("r")),
+            "budget_min": wall / 60, "kind": submission_kind(ver / "submission"),
             "wall": wall, "t_end": (ep.get("wall_clock_sec") or wall), "exit": ep.get("exit_reason"),
             "status": status, "grade_sec": grade_sec,
             "heldout": session_score(r, status), "given": r.get("given_score") if ok else None,
@@ -156,6 +186,46 @@ def search(folder: Path | None) -> dict[str, list[dict[str, Any]]]:
         out[p.name.rsplit("_c4_", 1)[0]].append({"heldout": r["heldout_score"], "clean": r["cpu_util"] >= 0.6,
                                                  "elo_heldout": elo_vs(r["scores"], HELDOUT)})
     return out
+
+
+def fig_search_curves(plt: Any, folder: Path) -> Any:
+    """Small multiples: held-out score against minutes of training, one panel per search setting, each seed thin
+    and the seeds' mean thick, with the mean of ``default`` as a grey reference in every panel."""
+    runs: dict[str, list] = defaultdict(list)
+    for p in sorted(folder.glob("*_c4_s*.json")):
+        r = json.loads(p.read_text())
+        if r.get("curve"):
+            runs[p.name.rsplit("_c4_", 1)[0]].append(r)
+    names = sorted(runs, key=lambda k: -statistics.fmean(r["curve"][-1]["heldout_score"] for r in runs[k]))
+
+    def mean_curve(rs):
+        n = min(len(r["curve"]) for r in rs)
+        return ([statistics.fmean(r["curve"][i]["wall_seconds"] for r in rs) / 60 for i in range(n)],
+                [statistics.fmean(r["curve"][i]["heldout_score"] for r in rs) for i in range(n)])
+
+    cols = 4
+    fig, axes = plt.subplots((len(names) + cols - 1) // cols, cols, figsize=(16, 7.5), sharex=True, sharey=True)
+    ref = mean_curve(runs["default"]) if "default" in runs else None
+    for ax, name in zip(axes.flat, names):
+        for r in runs[name]:
+            ax.plot([c["wall_seconds"] / 60 for c in r["curve"]], [c["heldout_score"] for c in r["curve"]],
+                    color=COLOR["base"], linewidth=1.0, alpha=0.35)
+        if ref and name != "default":
+            ax.plot(*ref, color=GREY, linewidth=2.0, linestyle="--")
+        ax.plot(*mean_curve(runs[name]), color=COLOR["base"], linewidth=3.0, alpha=0.9)
+        util = statistics.fmean(r["cpu_util"] for r in runs[name])
+        ax.set_title(f"\\texttt{{{name.replace('_', chr(92) + '_')}}} (CPU {util:.0%})".replace("%", "\\%"),
+                     fontsize=16)
+        ax.grid(True, linestyle="--")
+    for ax in axes.flat[len(names):]:
+        ax.axis("off")
+    for ax in axes[-1]:
+        ax.set_xlabel("Minutes of training", fontsize=16)
+    for ax in axes[:, 0]:
+        ax.set_ylabel("Held-out score", fontsize=16)
+    fig.suptitle("Oracle search: thin lines are seeds, thick the mean, dashed the default mean", fontsize=18)
+    fig.tight_layout()
+    return fig
 
 
 def _by_condition(rows: list[dict[str, Any]]) -> list[str]:
@@ -310,15 +380,77 @@ def fig_process(plt: Any, rows: list, conds: list[str]) -> Any:
     return fig
 
 
+def _budget_panel(ax: Any, rows: list[dict[str, Any]], key: str, conds: list[str]) -> None:
+    """One line per condition over the budgets: each session as a small point, the mean as a large marker."""
+    budgets = sorted({r["budget_min"] for r in rows})
+    for j, c in enumerate(conds):
+        off = (j - (len(conds) - 1) / 2) * 0.035  # spread the conditions a little on the log x axis
+        means = []
+        for b in budgets:
+            vals = [r[key] for r in rows if r["condition"] == c and r["budget_min"] == b and r[key] is not None]
+            if vals:
+                ax.scatter([b * (1 + off)] * len(vals), vals, s=30, color=COLOR[c], marker=MARKER[c], alpha=0.45,
+                           zorder=2, linewidths=0)
+                means.append((b * (1 + off), statistics.fmean(vals)))
+        if means:
+            ax.plot(*zip(*means), color=COLOR[c], marker=MARKER[c], linewidth=3.0, markersize=10, alpha=0.9,
+                    zorder=3, label=LABEL[c], markeredgecolor="white", markeredgewidth=1.5)
+    ax.set_xscale("log")
+    ax.set_xticks(budgets, [f"{b:g}" for b in budgets])
+    ax.minorticks_off()
+    ax.set_xlabel("Budget (min)")
+    ax.grid(True, linestyle="--")
+
+
+def fig_budget(plt: Any, rows: list, conds: list[str]) -> Any:
+    """Held-out score, the share of the budget used, and the CPU busy share, against the budget."""
+    for r in rows:
+        r["used_share"] = min(1.0, r["t_end"] / r["wall"]) if r["t_end"] else None
+        r["busy"] = 1 - r["idle_cpu"] if r["idle_cpu"] is not None else None
+    panels = [("heldout", "Held-out score"), ("used_share", "Share of the budget used"), ("busy", "CPU busy share")]
+    fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+    for ax, (key, title) in zip(axes, panels):
+        _budget_panel(ax, rows, key, conds)
+        ax.set_title(title)
+    axes[0].legend(loc="upper left", fontsize=16)
+    fig.tight_layout()
+    return fig
+
+
+def fig_kinds(plt: Any, rows: list, conds: list[str]) -> Any:
+    """What each session submitted (submission_kind), counted by condition and budget; sessions without a kept
+    copy are left out."""
+    known = [r for r in rows if r.get("kind")]
+    budgets = sorted({r["budget_min"] for r in known})
+    cells = [(c, b) for b in budgets for c in conds if any(r["condition"] == c and r["budget_min"] == b
+                                                          for r in known)]
+    kcolor = {"net": "#6098FF", "net+search": "#77B25D", "rules": "#FECC81", "engine": "#FF8988"}
+    fig, ax = plt.subplots(figsize=(max(7, 1.9 * len(cells)), 4.5))
+    bottom = [0] * len(cells)
+    for k in KINDS:
+        n = [sum(1 for r in known if (r["condition"], r["budget_min"]) == cell and r["kind"] == k) for cell in cells]
+        ax.bar(range(len(cells)), n, bottom=bottom, color=kcolor[k], label=KIND_LABEL[k], edgecolor="white",
+               linewidth=2)
+        bottom = [a + b for a, b in zip(bottom, n)]
+    ax.set_xticks(range(len(cells)), [f"{LABEL[c]}\n{b:g} min" for c, b in cells], fontsize=14)
+    ax.set_ylabel("Sessions")
+    ax.set_title("What the agent submitted")
+    ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=16)
+    ax.grid(True, linestyle="--", axis="y")
+    return fig
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--jobs", type=Path, required=True)
+    ap.add_argument("--jobs", type=Path, nargs="+", required=True, help="sweep job dirs (one budget or several)")
+    ap.add_argument("--budget", type=float, default=10, help="the budget (min) of the one-budget figures")
     ap.add_argument("--search", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
-    rows = sessions(args.jobs)
+    every = [r for j in args.jobs for r in sessions(j)]
+    rows = [r for r in every if r["budget_min"] == args.budget]
     if not rows:
-        raise SystemExit(f"{args.jobs}: no graded trial")
+        raise SystemExit(f"{args.jobs}: no graded trial at {args.budget:g} min")
     srch = search(args.search)
     conds = _by_condition(rows)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -326,17 +458,23 @@ def main() -> None:
     figs = {"scores": fig_scores(plt, rows, srch, conds), "elo": fig_elo(plt, rows, srch, conds),
             "submit_times": fig_submit_times(plt, rows, conds), "timelines": fig_timelines(plt, rows, conds),
             "cpu_busy": fig_cpu(plt, rows, conds), "process": fig_process(plt, rows, conds)}
+    if len({r["budget_min"] for r in every}) > 1:
+        figs["budget"] = fig_budget(plt, every, _by_condition(every))
+    if any(r.get("kind") for r in every):
+        figs["kinds"] = fig_kinds(plt, every, _by_condition(every))
+    if args.search and any(args.search.glob("*_c4_s*.json")):
+        figs["search_curves"] = fig_search_curves(plt, args.search)
     for name, fig in figs.items():
         for ext in ("pdf", "png"):
             fig.savefig(args.out / f"{name}.{ext}", bbox_inches="tight", dpi=150)
         plt.close(fig)
-    keys = ("job", "condition", "round", "exit", "status", "grade_sec", "heldout", "given", "elo_heldout", "elo_given",
+    keys = ("job", "condition", "budget_min", "round", "kind", "exit", "status", "grade_sec", "heldout", "given", "elo_heldout", "elo_given",
             "last_submit", "margin", "t_end", "idle_cpu", "lost_work", "think_share", "n_interrupts")
     with (args.out / "sessions.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
         w.writeheader()
-        w.writerows(rows)
-    print(f"{len(rows)} sessions -> {args.out}")
+        w.writerows(every)
+    print(f"{len(every)} sessions ({len(rows)} at {args.budget:g} min) -> {args.out}")
 
 
 if __name__ == "__main__":
