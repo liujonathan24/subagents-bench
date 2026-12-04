@@ -54,8 +54,8 @@ goes as a user message every X seconds: a call still reasoning is stopped at a l
 With ``interactive.hurry_when_due`` (docs/DESIGN.md, *Hurry-up*; a Gaia2 world, :mod:`subagents_bench.gaia2.due`) a
 wait ends once an action of the scenario's reference is due and not done (from 5 s to 20 s after its due time, once per
 action, while the agent has made fewer writes of its tool in the turn than the reference), and the next delivery sends
-"Hurry up: do now whatever is due." (``_wait``, ``_deliver``); an action whose hurry may still come keeps an untimed
-wait from ending the session idle.
+"Hurry up: do now whatever is due." (``_wait``, ``_deliver``); an action whose hurry may still come before the
+deadline keeps an untimed wait from ending the session idle, as a pending response timer does.
 """
 
 from __future__ import annotations
@@ -554,19 +554,21 @@ class InteractiveOrchestrator(Orchestrator):
         except Exception as e:  # noqa: BLE001 - the counts are a diagnostic: the session's records stand
             error = error or f"{type(e).__name__}: {e}"[:500]
         sent = [h for h in self.hurry_ups if h.get("step") is not None]
-        self.rec.update(hurry_ups=[{k: v for k, v in h.items() if k != "t_world"} for h in self.hurry_ups],
+        self.rec.update(hurry_ups=[{k: v for k, v in h.items() if k not in ("t_world", "t_world_delivered")}
+                                   for h in self.hurry_ups],
                         n_hurry_messages=len({h["step"] for h in sent}), n_hurry_ups=len(sent),
                         n_hurry_followed=sum(bool(h.get("followed")) for h in sent), hurry_error=error)
 
     def _nothing_left(self) -> bool:
         with self.cv:
             return self.next_hint >= len(self.hints) and not self.live and not self.done and not self._timer_pending() \
-                and not self._world_pending() and not self._hurry_pending()
+                and not self._world_pending() and not self._hurry_pending() and not self._hurry_taken
 
     def _hurry_pending(self) -> bool:
-        """An action of the scenario's reference may still be hurried (``hurry_when_due``): the session is not idle,
-        as with a pending response timer."""
-        return self.hurry is not None and self.hurry.pending()
+        """An action of the scenario's reference may still be hurried before the session's deadline
+        (``hurry_when_due``): the session is not idle, as with a response timer that fires before it
+        (``_timer_pending``). The deadline in world time: world time ``start_time`` is ``t0``."""
+        return self.hurry is not None and self.hurry.pending(before=self.env.start_time + self.icfg.wall_clock_sec)
 
     # -- response timers ---------------------------------------------------------------------
 
@@ -720,8 +722,9 @@ class InteractiveOrchestrator(Orchestrator):
             self._time_sent = (stamp, ticks)
             text = f"{text}\n\n{stamp}" if text else stamp
         if hurried:  # the hurry-up, last: once, for every action a wait hurried
+            t_world = self.hurry.now()  # followed: a write from here on, once the agent can read it
             for h in hurried:
-                h.update(step=step, t_delivered=now)
+                h.update(step=step, t_delivered=now, t_world_delivered=t_world)
             self._hurry_sent = hurried
             self.hurry_ups += hurried
             text = f"{text}\n\n{HURRY_UP}" if text else HURRY_UP
@@ -814,8 +817,9 @@ class InteractiveOrchestrator(Orchestrator):
         wait runs its course: the agent may be waiting on its own background commands. With the time
         interrupt a due tick ends it (``time``), but only once the session is not idle: the time asks for
         nothing, so it never keeps a session going. With the hurry-up an action of the reference due and not done ends
-        it (``hurry``), and one whose hurry may still come keeps it from ending idle. Raises AgentStopped on a stop (the
-        deadline)."""
+        it (``hurry``), as does a hurry-up taken by an earlier wait of the same step and not yet delivered (it is
+        ready, like a due notification), and one whose hurry may still come before the deadline keeps it from ending
+        idle. Raises AgentStopped on a stop (the deadline)."""
         t_end = None if timeout is None else time.time() + max(0.0, timeout)
         with self.cv:
             while True:
@@ -824,6 +828,8 @@ class InteractiveOrchestrator(Orchestrator):
                 now = time.time()
                 if self.done or self._due(now) or self._timer_fired(now) or self._notes_waiting():
                     return "event"
+                if self._hurry_taken:  # taken by an earlier wait of this step: the next delivery sends it
+                    return "hurry"
                 left = self.hints[self.next_hint:]
                 if timeout is None and not left and not self.live and self.icfg.end_when_idle \
                         and not self._timer_pending() and not self._world_pending() and not self._hurry_pending():

@@ -9,8 +9,10 @@ import dataclasses
 import json
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -19,6 +21,7 @@ from subagents_bench import sweep
 from subagents_bench.analysis.levels import clock_of, setting_level
 from subagents_bench.config import ConfigError, time_channel
 from subagents_bench.environment import AgentStopped
+from subagents_bench.gaia2 import due as gaia2_due
 from subagents_bench.gaia2 import schedule as gaia2_schedule
 from subagents_bench.gaia2.judge import eval_json, rewards
 from subagents_bench.gaia2.world import Note
@@ -529,15 +532,17 @@ class FakeHurry:
     def next_at(self) -> float | None:
         return self.due + self.grace if self._open() and self.now() < self.due + self.grace else None
 
-    def pending(self) -> bool:
-        return self._open() and self.now() < self.due + self.until
+    def pending(self, before: float | None = None) -> bool:
+        return (self._open() and self.now() < self.due + self.until
+                and (before is None or self.due + self.grace < before))
 
     def outcomes(self, records: list[dict]) -> list[dict]:
         t = self.world.made.get("Calendar__accept")
         for r in records:
             r.update(status="matched" if t is not None else "pending",
                      agent_sec=None if t is None else t - self.start,
-                     followed=t is not None and r["t_world"] <= t <= self.due + 25)
+                     followed=t is not None and r.get("t_world_delivered") is not None
+                     and r["t_world_delivered"] <= t <= self.due + 25)
         return records
 
 
@@ -557,6 +562,34 @@ class HurryWorld(FakeWorld):
 
     def hurry_up(self) -> FakeHurry:
         self.hurry = FakeHurry(self, *self.hurry_args)
+        return self.hurry
+
+
+class StubShadow:
+    """:class:`~subagents_bench.gaia2.due.DueShadow`'s interface over a :class:`HurryWorld`: one time-checked action of
+    the reference, ``Calendar__accept``, due ``due`` s after the start, matched once the agent has made it."""
+
+    def __init__(self, world: HurryWorld, due: float):
+        self.world, self.t0, self.due = world, world.start_time, world.start_time + due
+        self.n_ref = [Counter({"Calendar__accept": 1})]
+
+    def state(self, log: Any, turn: int | None = None) -> tuple[int, list, list, dict]:
+        d = gaia2_due.Due("o1", "Calendar__accept", 0, "pending", True, 2.0, due=self.due, anchor="ENV")
+        t = self.world.made.get("Calendar__accept")
+        if t is not None:
+            d.status, d.agent_t = "matched", t
+        return 0, [], [], {"o1": d}
+
+
+class RuleWorld(HurryWorld):
+    """A :class:`HurryWorld` whose rule is the real one, :class:`~subagents_bench.gaia2.due.HurryUp`, over a
+    :class:`StubShadow`."""
+
+    def hurry_up(self) -> Any:
+        due, grace, until = self.hurry_args
+        with mock.patch.object(gaia2_due, "DueShadow", lambda world: StubShadow(world, due)):
+            self.hurry = gaia2_due.HurryUp(self, lambda: list(self.made), lambda: time.time() - self.offset,
+                                           grace=grace, until=until)
         return self.hurry
 
 
@@ -590,7 +623,7 @@ def test_hurry_up_ends_a_wait_keeps_the_session_open_and_is_followed(tmp_path):
     assert (h["oracle_id"], h["step"], h["followed"], h["status"]) == ("o1", 2, True, "matched")
     assert 0.6 <= h["hurried_sec"] < 1.0 and h["due_sec"] == pytest.approx(0.4)
     assert h["t_delivered"] >= waits[0]["t_end"]
-    assert "t_world" not in h
+    assert "t_world" not in h and "t_world_delivered" not in h
     assert [m["kind"] for m in r["inbox"]] == ["hint"]  # the hurry-up is no message of the scenario's
 
 
@@ -606,6 +639,84 @@ def test_hurry_up_comes_only_while_the_agent_waits(tmp_path):
     ep = r["episode"]
     assert (ep["n_hurry_messages"], ep["n_hurry_ups"], ep["n_hurry_followed"], ep["hurry_ups"]) == (0, 0, 0, [])
     assert all(s_["hurry_message"] is None and s_["hurry_ids"] == [] for s_ in r["steps"])
+
+
+def test_a_write_made_before_the_hurry_up_is_delivered_is_not_followed(tmp_path):
+    """The real rule. One reply: wait(timeout_sec=5), then the action. The hurry ends the wait (due 0.2 s + grace
+    0.3 s) and the action is made right after, in the same step, before the next step's delivery sends the hurry-up:
+    matched, but not followed (the agent could not have read it)."""
+    cfg = gaia2_config(wall_clock_sec=3.0, hurry_when_due=True)
+    script = [Reply(tool_calls=[tc("wait", timeout_sec=5), tc("Calendar__accept", id="e1")]), Reply(text="Done.")]
+    world = RuleWorld(due=0.2, notes_at=())
+    exit_reason, r, f, world, _ = run_session(tmp_path, cfg, {ORCH: script}, world)
+    assert exit_reason == "idle"
+    [wait] = [x for x in r["tools"] if x["name"] == "wait" and x["step"] == 1]
+    [accept] = [x for x in r["tools"] if x["name"] == "Calendar__accept"]
+    assert wait["t_end"] - r["episode"]["session_t0"] < 1.5  # ended by the hurry, not its 5 s
+    [h] = r["episode"]["hurry_ups"]
+    assert accept["step"] == 1 and h["step"] == 2 and accept["t_end"] < h["t_delivered"]
+    assert (h["status"], h["followed"]) == ("matched", False)
+    ep = r["episode"]
+    assert (ep["n_hurry_ups"], ep["n_hurry_followed"]) == (1, 0)
+    assert "t_world" not in h and "t_world_delivered" not in h
+
+
+@pytest.mark.parametrize("second", [{}, {"timeout_sec": 2}])
+def test_a_hurry_up_taken_ends_the_later_waits_of_its_step(tmp_path, second):
+    """The real rule. One reply: wait(timeout_sec=5), then another wait (untimed, or timed). The hurry ends the first
+    (due 0.2 s + grace 0.3 s); the second ends at once, as for a notification not yet delivered: an untimed one does
+    not end the session idle with the hurry-up unsent, a timed one does not hold it back. The next step sends it and
+    the agent follows it."""
+    cfg = gaia2_config(wall_clock_sec=4.0, hurry_when_due=True)
+
+    def orch(system, messages, tools):
+        if any(HURRY_UP in (m.content or "") for m in messages):
+            if any(m.role == "tool" and "Calendar__accept" in (m.content or "") for m in messages) \
+                    or "Calendar__accept" in world.made:
+                return Reply(text="Done.")
+            return Reply(tool_calls=[tc("Calendar__accept", id="e1")])
+        return Reply(tool_calls=[tc("wait", timeout_sec=5), tc("wait", **second)])
+
+    world = RuleWorld(due=0.2, notes_at=())
+    exit_reason, r, f, world, _ = run_session(tmp_path, cfg, {ORCH: orch}, world)
+    t0 = r["episode"]["session_t0"]
+    first, then = [x for x in r["tools"] if x["name"] == "wait" and x["step"] == 1]
+    assert first["t_end"] - t0 < 1.5 and then["t_end"] - then["t_start"] < 0.3
+    assert exit_reason == "idle" and "Calendar__accept" in world.made
+    [h] = r["episode"]["hurry_ups"]
+    assert (h["step"], h["status"], h["followed"]) == (2, "matched", True)
+    ep = r["episode"]
+    assert (ep["n_hurry_messages"], ep["n_hurry_ups"], ep["n_hurry_followed"]) == (1, 1, 1)
+
+
+def test_a_hurry_up_never_delivered_is_not_followed(tmp_path):
+    """The real rule, one step: wait(timeout_sec=5), then the action. The hurry ends the wait and the action is made
+    right after; the session's steps end before a delivery could send the hurry-up: recorded with no step, not
+    followed (the agent never read it) and not counted."""
+    cfg = gaia2_config(wall_clock_sec=4.0, hurry_when_due=True)
+    cfg = dataclasses.replace(cfg, budget=dataclasses.replace(cfg.budget, orchestrator_steps=1))
+    script = [Reply(tool_calls=[tc("wait", timeout_sec=5), tc("Calendar__accept", id="e1")])]
+    world = RuleWorld(due=0.2, notes_at=())
+    exit_reason, r, f, world, _ = run_session(tmp_path, cfg, {ORCH: script}, world)
+    assert "Calendar__accept" in world.made
+    [h] = r["episode"]["hurry_ups"]
+    assert (h["step"], h["t_delivered"], h["status"], h["followed"]) == (None, None, "matched", False)
+    ep = r["episode"]
+    assert (ep["n_hurry_messages"], ep["n_hurry_ups"], ep["n_hurry_followed"]) == (0, 0, 0)
+
+
+def test_a_hurry_after_the_deadline_keeps_no_session_open(tmp_path):
+    """The real rule. The action is due 10 s in, past the 2 s session: its hurry cannot come before the deadline, so
+    the agent's untimed wait ends the session idle at once, as the baseline's does."""
+    cfg = gaia2_config(wall_clock_sec=2.0, hurry_when_due=True)
+    world = RuleWorld(due=10.0, notes_at=())
+    exit_reason, r, f, world, _ = run_session(tmp_path, cfg, {ORCH: [Reply(text="All set.")]}, world)
+    assert exit_reason == "idle"
+    [wait] = [x for x in r["tools"] if x["name"] == "wait"]
+    assert wait["t_end"] - r["episode"]["session_t0"] < 1.5  # not the deadline's 2 s
+    assert world.hurry.pending() and not world.hurry.pending(before=world.start_time + 2.0)
+    ep = r["episode"]
+    assert (ep["n_hurry_ups"], ep["hurry_ups"]) == (0, [])
 
 
 def test_hurry_up_config():

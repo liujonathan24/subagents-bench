@@ -1,9 +1,10 @@
 # A smoke of gaia2_time_timer before its batch: both conditions on gaia2_time_smoke's two scenarios (universe_27_daamy9:
 # single-turn, five deletes each due 2 s after a calendar invite, at 33-185 s, and the message to the user due at
-# 240 s; universe_22_eb0ae3: two-turn, an event to add 80 s after the first reply, about 190 s into the session). It
-# checks that the hurry-up comes only during a wait, 5 to 20 s after an action is due and not done, once per action;
-# that the records give each one (episode.json hurry_ups, steps.jsonl hurry_message) and whether the agent then did
-# it in its window; and that the verdict and rewards are written.
+# 240 s; universe_22_eb0ae3: two-turn, an event to add 80 s after the last of the four replies it reacts to, about
+# 180 s after the agent's first message to the user and about 190 s into the session). It checks that the hurry-up
+# comes only during a wait, 5 to 20 s after an action is due and not done, once per action; that the records give
+# each one (episode.json hurry_ups, steps.jsonl hurry_message) and whether the agent then did it in its window; and
+# that the verdict and rewards are written.
 #   scripts/run_experiment.sh configs/sweeps/gaia2_time_timer_smoke.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
 extends: configs/sweeps/gaia2_time_timer.yaml
 name: gaia2_time_timer_smoke

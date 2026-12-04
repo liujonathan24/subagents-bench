@@ -17,14 +17,15 @@ current one (turns end at the agent's messages to the user), the ENV and USER ev
 action in ARE's order: **blocked** while a parent is unmatched (not happened, or not done in its window), else its
 due is known; **matched** to the first agent write of the turn (or earlier) not matched yet, after all its parents
 (causality), that ARE's own per-event judge accepts (the time check and the hard argument checks, placeholders
-resolved over the shadow's matches; no LLM); else **done_off** if such a write passes the argument checks alone
-(done outside its window: the judge fails it, and doing it again would only fail the count check); else **pending**.
-A write done off-window is never entered in the matches (the judge never matches it): the action's children stay
-blocked, as the judge never reaches them, and one such write marks at most one action done_off. Earlier turns'
-matches are kept (a later turn's placeholders may point at them). The oracle events the judge holds are never
-changed: placeholders are resolved into private copies. Validated against the judge's own windows on the reference
-runs of the 156 scenarios (681 time-checked actions; also with every action 5 s late) and on smoke sessions
-(tests/test_gaia2_due.py).
+resolved over the shadow's matches; no LLM); else, once every action of the turn has been matched or not, in that
+order, **done_off** if such a write, neither matched nor done_off, passes the argument checks alone (done outside its
+window: the judge fails it, and doing it again would only fail the count check); else **pending**. A write done
+off-window is never entered in the matches (the judge never matches it): the action's children stay blocked, as the
+judge never reaches them; one such write marks at most one action done_off, and a write an action matches marks
+none. Earlier turns' matches are kept (a later turn's placeholders may point at them). The oracle events the judge
+holds are never changed: placeholders are resolved into private copies. Validated against the judge's own windows on
+the reference runs of the 156 scenarios (681 time-checked actions; the 462 of the 94 single-turn ones also with every
+action 5 s late; tests/test_gaia2_due.py).
 
 :class:`HurryUp` is the rule on top, in world time: an action is hurried once, while the agent waits, if it is
 time-checked, pending, ``due + grace <= now < due + until`` (5 s and 20 s: the window closes at ``due + 25``), and the
@@ -39,7 +40,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
-HURRY_GRACE_SEC = 5.0  # an action is hurried from this long after it is due (an action in flight is not doubled)
+HURRY_GRACE_SEC = 5.0  # an action is hurried from this long after it is due (not just as the agent acts on its own)
 HURRY_UNTIL_SEC = 20.0  # ... until this long after (its window closes at +25 s: time left to do it)
 START = None  # an argmax parent: the scenario start
 
@@ -214,6 +215,7 @@ class DueShadow:
                         o2a[r.oracle_id], a2o[i] = i, r.oracle_id
                         break
         out: dict[str, Due] = {}
+        left: list[tuple[Ref, Due, Any, dict]] = []  # the actions no write matches: (row, Due, its event, its kwargs)
         for r in rows:  # the judge's order (validation/utils/scenario_utils.py:238-241)
             if r.kind != "AGENT":
                 continue
@@ -237,27 +239,31 @@ class DueShadow:
                 d.status, d.due, d.anchor = "blocked", None, None
                 continue
             d.status = "pending"
-            for exact in (True, False):
-                for i, e in enumerate(evs):
-                    if i in a2o or turns[i] > k or e.tool_name != r.tool:
-                        continue
-                    if not exact and i in off:
-                        continue
-                    if any(o2a[p] >= i for p in r.parents):  # causality (validation/judge.py:501-520)
-                        continue
-                    if not self._accepts(e, oe, kw, exact):
-                        continue
-                    if exact:
-                        o2a[r.oracle_id], a2o[i] = i, r.oracle_id
-                        d.status = "matched"
-                    else:
-                        off.add(i)
-                        d.status = "done_off"
-                    d.agent_t = float(e.event_time)
-                    break
-                if d.status != "pending":
-                    break
+            i = self._first(r, oe, kw, k, evs, turns, o2a, a2o, off, exact=True)
+            if i is None:
+                left.append((r, d, oe, kw))
+                continue
+            o2a[r.oracle_id], a2o[i] = i, r.oracle_id
+            d.status, d.agent_t = "matched", float(evs[i].event_time)
+        for r, d, oe, kw in left:  # done_off once the turn's matching is complete: never a write an action matches
+            i = self._first(r, oe, kw, k, evs, turns, o2a, a2o, off, exact=False)
+            if i is not None:
+                off.add(i)
+                d.status, d.agent_t = "done_off", float(evs[i].event_time)
         return out
+
+    def _first(self, r: Ref, oe: Any, kw: dict, k: int, evs: list[Any], turns: list[int], o2a: dict[str, int],
+               a2o: dict[int, str], off: set[int], exact: bool) -> int | None:
+        """The first write of turn ``k`` or earlier of ``r``'s tool, neither matched nor done_off, after all its
+        parents (causality: validation/judge.py:501-520), that :meth:`_accepts`; None if none."""
+        for i, e in enumerate(evs):
+            if i in a2o or i in off or turns[i] > k or e.tool_name != r.tool:
+                continue
+            if any(o2a[p] >= i for p in r.parents):
+                continue
+            if self._accepts(e, oe, kw, exact):
+                return i
+        return None
 
     def _accepts(self, e: Any, oe: Any, kw: dict, exact: bool) -> bool:
         """ARE's per-event judge (the time check and the hard argument checks), or its tool judge alone."""
@@ -334,15 +340,18 @@ class HurryUp:
         ts = [d.due + self.grace for d in self.candidates() if d.due + self.grace > now]
         return min(ts) if ts else None
 
-    def pending(self) -> bool:
-        """Some action may still be hurried (its hurry has not come, or comes now)."""
+    def pending(self, before: float | None = None) -> bool:
+        """Some action may still be hurried (its hurry has not come, or comes now; ``before``, a world time: one
+        whose hurry comes before then, as a response timer counts only if it fires before the session's deadline)."""
         now = self.now()
-        return any(now < d.due + self.until for d in self.candidates())
+        return any(now < d.due + self.until and (before is None or d.due + self.grace < before)
+                   for d in self.candidates())
 
     def outcomes(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """``records`` (hurried actions) with, after the session, whether the agent then did each in its window
-        (``followed``: the shadow matched it to a write at or after the hurry), the write's time (``agent_sec``) and
-        the action's final status (``status``)."""
+        (``followed``: the shadow matched it to a write at or after the hurry-up's delivery, ``t_world_delivered``,
+        world time; never for one not delivered, which the agent never read), the write's time (``agent_sec``) and the
+        action's final status (``status``)."""
         log = self._read()
         by_turn: dict[int, dict[str, Due]] = {}
         for rec in records:
@@ -353,6 +362,7 @@ class HurryUp:
             t = d.agent_t if d is not None else None
             rec["status"] = d.status if d is not None else None
             rec["agent_sec"] = None if t is None else round(t - self.start, 3)
-            rec["followed"] = bool(d is not None and d.status == "matched" and t is not None
-                                   and t >= rec["t_world"] - 1e-6)
+            sent = rec.get("t_world_delivered")
+            rec["followed"] = bool(d is not None and d.status == "matched" and t is not None and sent is not None
+                                   and t >= sent - 1e-6)
         return records

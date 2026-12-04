@@ -188,8 +188,8 @@ class InteractiveConfig:
     # done yet ends the wait, and the harness sends "Hurry up: do now whatever is due." as a user message (no id), from
     # 5 s to 20 s after the action is due (the judge's window closes at +25 s), once per action, and never once the
     # agent has made as many writes of its tool in the turn as the reference has. A diagnostic that uses the
-    # reference's timing on purpose. An action whose hurry may still come keeps an untimed wait from ending the
-    # session idle, as a pending response timer does.
+    # reference's timing on purpose. An action whose hurry may still come before the deadline keeps an untimed wait
+    # from ending the session idle, as a pending response timer does.
     hurry_when_due: bool = False
     # The world the agent acts in (docs/DESIGN.md, *Gaia2*): null, the task's container (SWE-sweep); gaia2, a Gaia2
     # scenario run in real time in this process (subagents_bench.gaia2), whose apps' tools replace the container's. A

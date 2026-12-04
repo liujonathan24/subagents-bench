@@ -1,10 +1,12 @@
 """When a Gaia2 scenario's reference actions are due (``gaia2.due``: the shadow of ARE's judge and the hurry-up's rule),
-against the reference runs (the oracle's own event log, as the agent's) of local Gaia2 tasks: the shadow's due times
-are the judge's own (its windows from its matching, after judging), also with every action 5 s late; nothing is
-hurried when every action is on time; a late action is hurried once, 5 s after it is due, and followed once done in
-its window; one done outside its window is done_off and its children stay blocked; the count gate. Three scenarios by
-default (single-turn with ENV-anchored deletes and a message, two-turn with an agent-anchored action, cross-turn
-placeholders); every one with ``SB_GAIA2_DUE_ALL=1`` (the 156 that pass the judge: about 10 minutes)."""
+against the reference runs (the oracle's own event log, as the agent's) of local Gaia2 tasks: the shadow's due times are
+the judge's own (from its ``get_judge_kwargs`` after judging, nothing of ``gaia2.due``'s), also with every action 5 s
+late (single-turn scenarios) and with an agent parent other than the anchor's done last; nothing is hurried when every
+action is on time; a late action is hurried once, 5 s after it is due, and followed once done in its window; one done
+outside its window is done_off and its children stay blocked; a write another action matches marks none done_off; the
+count gate. Three scenarios by default (single-turn with ENV-anchored deletes and a message, two-turn with an
+agent-anchored action, cross-turn placeholders); every one with ``SB_GAIA2_DUE_ALL=1`` (the 156 that pass the judge:
+about 10 minutes)."""
 
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 TASKS = REPO.parent / "gaia2-time" / "tasks"  # scripts/get_gaia2.sh's default
 U27 = "universe_27_daamy9"  # 5 deletes due 2 s after their invite (33, 93, 123, 123, 185 s), the message at 240 s
+U21 = "universe_21_lwmt8g"  # messages to one person due 40, 80 and 120 s after the start (their content not checked)
 DEFAULT = (U27, "universe_22_eb0ae3", "universe_27_44qurs")
 
 pytestmark = pytest.mark.skipif(not (TASKS / f"gaia2-time__{U27}").is_dir(), reason="no local Gaia2 tasks")
@@ -77,25 +80,30 @@ def oracle_log(sc: Any, late: dict[str, float] | None = None, shift: float = 0.0
 
 
 def exact_dues(name: str, log: list[Any]) -> tuple[bool, dict[str, float | None]]:
-    """(the hard judge's success, each agent action's due from the judge's own matching after judging ``log``; None
-    where a parent is unmatched: the judge never reached it)."""
+    """(the hard judge's success, each agent action's due as the judge alone computes it after judging ``log``: from
+    its ``get_judge_kwargs`` at the action's turn, ``max_parent_agent_event_time + event_time -
+    max_parent_oracle_event_time`` (validation/judge.py:270-323); None where a parent is unmatched or the turn was never
+    judged: the judge never reached it). Nothing of ``gaia2.due``'s."""
     from are.simulation.environment import Environment
-    from are.simulation.types import EventLog
-    from subagents_bench.gaia2.due import START, reference
+    from are.simulation.types import EventLog, EventType
     from subagents_bench.gaia2.world import verdict
     sc, judge = prepared(name)
     env = Environment()
     env.event_log = EventLog.from_list_view(log)
     ok = verdict(sc, judge, env, lambda w: w, "hard", None)["success"]
     st, out = judge.state, {}
-    for rows in reference(judge):
-        for r in rows:
-            if r.kind != "AGENT":
+    last = st.turn_idx  # the last turn judged
+    for k, evs in enumerate(st.turn_to_oracle_events):
+        st.turn_idx = k  # get_judge_kwargs reads the turn's graph and events
+        for oe in evs:
+            if oe.event_type != EventType.AGENT:
                 continue
-            ts = [st.scenario_start_time if p is START else
-                  st.agent_events[st.oracle_id_to_agent_idx[p]].event_time if p in st.oracle_id_to_agent_idx else None
-                  for p in r.argmax]
-            out[r.oracle_id] = None if None in ts else max(ts) + r.rel
+            out[oe.event_id] = None
+            if k <= last and all(p in st.oracle_id_to_agent_idx for p in st.current_turn_oracle_graph[oe.event_id]):
+                kw = judge.get_judge_kwargs(oe)
+                rel = oe.event_time - kw["max_parent_oracle_event_time"]
+                out[oe.event_id] = kw["max_parent_agent_event_time"] + rel
+    st.turn_idx = last
     return ok, out
 
 
@@ -159,9 +167,11 @@ def test_a_late_action_is_hurried_once_and_followed():
     log = oracle_log(sc, late={first: 10.0})
     hurry, fires = replay(judge, log)
     assert fires == [(first, 38.0)]
-    [h] = hurry.outcomes(list(hurry.fired.values()))
+    [h] = hurry.outcomes([{**r, "t_world_delivered": r["t_world"]} for r in hurry.fired.values()])  # sent at once
     assert (h["due_sec"], h["anchor"], h["rel_sec"], h["status"], h["agent_sec"], h["followed"]) == (
         33.0, "ENV", 2.0, "matched", 43.0, True)
+    [h] = hurry.outcomes([dict(r) for r in hurry.fired.values()])  # never sent: never followed
+    assert (h["status"], h["followed"]) == ("matched", False)
     assert exact_dues(U27, log)[0]
 
 
@@ -223,3 +233,44 @@ def test_the_message_to_the_user_is_due_after_its_writes():
     assert replay(judge, no_message)[1] == [(message, 245.0)]
     neither = oracle_log(sc, edit=lambda e: None if e.event_id in (message, first) else e)
     assert replay(judge, neither)[1] == [(first, 38.0)]
+
+
+@pytest.mark.parametrize("name, late, child, by", [
+    ("universe_21_bdn1w8", "OracleEvent-AGENT-a77a2587", "OracleEvent-AGENT-a851cc4d", 4.0),  # its anchor: the checkout
+    ("universe_23_6san8i", "OracleEvent-AGENT-7e258f3d", "OracleEvent-AGENT-866fde4d", 62.0),  # its anchor: a message
+])
+def test_due_counts_from_the_parent_latest_in_the_reference(name, late, child, by):
+    """An action due 62 s in with two parents, one of them an agent action that is not its anchor (it is earlier in
+    the reference) and not time-checked: done ``by`` s late, after the anchor, it is the latest parent live, and the
+    action 3 s late. The due still counts from the anchor (62 s), as the judge's does, not from the latest parent live
+    (65 s); the action is matched and not hurried."""
+    sc, judge = shadow_judge(name)
+    late, child = oracle_id(judge, late), oracle_id(judge, child)
+    log = oracle_log(sc, late={late: by, child: 3.0})
+    ok, exact = exact_dues(name, log)
+    assert ok
+    t0 = judge.state.scenario_start_time
+    d = final(judge, log)[child]
+    assert d.status == "matched" and d.due == pytest.approx(exact[child], abs=1e-6)
+    assert exact[child] - t0 == pytest.approx(62.0)
+    assert replay(judge, log)[1] == []
+
+
+def test_a_write_another_action_matches_marks_none_done_off():
+    """Messages to one person due 40, 80 and 120 s after the start (``U21``). The first never sent: pending, not
+    done_off by the second's write, and hurried at 45 s. The first sent at 70 s (past its window) and the second never:
+    the one write is the second's match (in its window), so the first is pending and the only one hurried (one write
+    cannot tell which message is missing)."""
+    sc, judge = shadow_judge(U21)
+    first, second = oracle_id(judge, "OracleEvent-AGENT-135cea1e"), oracle_id(judge, "OracleEvent-AGENT-bd26f312")
+    t0 = judge.state.scenario_start_time
+    for log, second_sec in ((oracle_log(sc, edit=lambda e: None if e.event_id == first else e), 80.0),
+                            (oracle_log(sc, late={first: 30.0}, edit=lambda e: None if e.event_id == second else e),
+                             70.0)):
+        end = final(judge, log)
+        assert (end[first].status, end[first].agent_t) == ("pending", None)
+        assert end[second].status == "matched" and end[second].agent_t - t0 == pytest.approx(second_sec)
+        hurry, fires = replay(judge, log)
+        assert fires == [(first, 45.0)]
+        [h] = hurry.outcomes(list(hurry.fired.values()))
+        assert (h["status"], h["agent_sec"], h["followed"]) == ("pending", None, False)

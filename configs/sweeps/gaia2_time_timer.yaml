@@ -8,7 +8,7 @@
 #                     wait, from 5 s to 20 s after it is due (its window closes at +25 s), and the harness sends
 #                     "Hurry up: do now whatever is due." as a user message (no id), once per action, never once the
 #                     agent has made as many writes of its tool in the turn as the reference has. An action whose
-#                     hurry may still come keeps an untimed wait from ending the session idle.
+#                     hurry may still come before the deadline keeps an untimed wait from ending the session idle.
 # A diagnostic that uses the reference's timing on purpose: how many of the actions the agent does late it does in
 # time once told that something is due, and what that does to the success rate. Each session's episode.json lists the
 # actions hurried (hurry_ups: when each was due, when hurried, and whether the agent then did it in its window); the

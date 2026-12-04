@@ -1627,35 +1627,45 @@ the user), the ENV and USER events by id, then each reference action in ARE's
 order: *blocked* while a parent is unmatched, *matched* to the first write
 (after all its parents) that ARE's own per-event judge accepts (the time check
 and the hard argument checks, placeholders resolved over the shadow's matches;
-no LLM), *done_off* if a write passes the argument checks alone (done outside
-its window: the judge fails it, and doing it again would fail the count check),
-else *pending*. A write outside its window is never entered in the matches, as
-the judge never matches it, so its action's children stay blocked (the judge
-never reaches them). Earlier turns' matches are kept: 17 arguments in 7
-scenarios point at an earlier turn's action. Placeholders resolve into private
-copies, so the judge that gives the verdict is never changed. On the 156
-reference runs the shadow's due time is the judge's own (from its matching,
-after judging) for every one of their 681 time-checked actions, also with every
-action 5 s late (`tests/test_gaia2_due.py`; three scenarios by default, all
-with `SB_GAIA2_DUE_ALL=1`). The rule, in world time: an action is hurried once,
-only during a wait (the `wait` tool, or the wait after a reply without a tool
-call: `_wait`), if it is time-checked and pending, `due + 5 <= now < due + 20`,
-and the agent has made fewer writes of its tool in the turn than the reference
-has (the count gate: one more would fail the count check); several at once go
-as one message, after anything else delivered with it. The 5 s grace keeps an
-action in flight from being doubled (with none, the smoke's manager sessions
-would have been hurried 0.3 to 1.2 s before their subagents' deletes landed);
-stopping at +20 s leaves 5 s to act before the window closes. An action whose
-hurry may still come keeps an untimed wait from ending the session idle, as a
-pending response timer does: an idle end is the agent waiting with nothing left
-to wake it, the same verdict as waiting until the deadline, so the arm differs
-from its baseline in the message alone; otherwise the hurry-up could not reach
-an agent that had stopped (`universe_27_daamy9`'s message to the user is due
-19 s after the last invite, when the scenario has nothing left to send). It
-never stops a call. Records: the steps' `hurry_message` and `hurry_ids`,
-episode.json's `hurry_ups` (per action: when due, when hurried and delivered,
-the anchor, and whether the agent then did it in its window, from the shadow
-over the final log) and their counts, which `gaia2.csv` carries.
+no LLM); then, once every action of the turn is matched or not, *done_off* if a
+write neither matched nor done_off passes the argument checks alone (done
+outside its window: the judge fails it, and doing it again would fail the count
+check), else *pending*. A write outside its window is never entered in the
+matches, as the judge never matches it, so its action's children stay blocked
+(the judge never reaches them); it marks at most one action done_off, and a
+write an action matches marks none. Earlier turns' matches are kept: 17
+arguments in 7 scenarios point at an earlier turn's action. Placeholders
+resolve into private copies, so the judge that gives the verdict is never
+changed. On the 156 reference runs the shadow's due time is the judge's own
+(from its matching, after judging) for every one of their 681 time-checked
+actions, and for the 462 of the 94 single-turn scenarios also with every action
+5 s late (`tests/test_gaia2_due.py`; three scenarios by default, all with
+`SB_GAIA2_DUE_ALL=1`). The rule, in world time:
+an action is hurried once, only during a wait (the `wait` tool, or the wait
+after a reply without a tool call: `_wait`), if it is time-checked and pending,
+`due + 5 <= now < due + 20`, and the agent has made fewer writes of its tool in
+the turn than the reference has (the count gate: one more would fail the count
+check); several at once go as one message, after anything else delivered with
+it. A hurry-up a wait has taken is ready, as a due notification is: until the
+next step delivers it, it also ends any later wait of the same step and keeps
+the session from ending idle. The 5 s grace keeps the agent from being hurried
+just as it acts on its own (in gaia2_time_noclock_smoke's
+`single_noclock_wait_cap` on `universe_22_eb0ae3`, the agent's own 50 s wait
+ended 0.9 s after its event was due, and it read the replies and added the
+event 4.9 s after the due time, unprompted: with no grace a hurry-up would
+have ended that wait at the due time); stopping at +20 s leaves 5 s to act
+before the window closes. An action whose hurry may still come before the
+deadline keeps an untimed wait from ending the session idle, as a response
+timer that fires before the deadline does: an idle end is the agent waiting
+with nothing left to wake it, the same verdict as waiting until the deadline,
+so the arm differs from its baseline in the message alone; otherwise the
+hurry-up could not reach an agent that had stopped (`universe_27_daamy9`'s
+message to the user is due 19 s after the last invite, when the scenario has
+nothing left to send). It never stops a call. Records: the steps'
+`hurry_message` and `hurry_ids`, episode.json's `hurry_ups` (per action: when
+due, when hurried and delivered, the anchor, and whether the agent did it in
+its window after the delivery, from the shadow over the final log) and their
+counts, which `gaia2.csv` carries.
 
 **How it differs from Gaia2's own runs.** Gaia2's numbers come from ARE's
 runner and its one agent, which this harness replaces:
