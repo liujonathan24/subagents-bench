@@ -864,21 +864,23 @@ scripts/get_gaia2.sh                 # the 160 tasks and the Files app's data in
 .venv/bin/subagents-bench preflight configs/sweeps/gaia2_time.yaml --oracle
 scripts/run_experiment.sh configs/sweeps/gaia2_time_smoke.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
 scripts/run_experiment.sh configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+.venv/bin/subagents-bench gaia2-judge configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
 scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
 ```
 
 | Spec | Conditions |
 |---|---|
 | `gaia2_time.yaml` | `single_baseline`: the agent alone with the task; 7-minute sessions, 156 scenarios (the 4 whose reference fails ARE's own judge left out) |
-| `gaia2_time_cot.yaml` | the event clock: `single_baseline`, `single_baseline_cot_event_utc` (a line per event at the start of each call's reasoning, on the apps' clock) and `single_baseline_cot_event_blank` (the same decoding with nothing written) |
+| `gaia2_time_cot.yaml` | the clock in the reasoning, the time since the session started: `single_baseline`, `single_baseline_cot_event_session` (the event clock: a line per event at the start of each call's reasoning) and `single_baseline_cot_session` (the interval clock: a stamp about every second of reasoning) |
 | `gaia2_time_smoke.yaml` | the three conditions of `gaia2_time_cot.yaml` on a single-turn and a two-turn scenario |
 
 The session writes the verdict of Gaia2's judge without its LLM checks, which
-is the trial's reward. `gaia2-judge SPEC` adds the LLM checks of the text the
-agent wrote with the sweep's writer model. Gaia2's own judge model is
-Llama-3.3-70B-Instruct; with DeepSeek-V4.1-Flash in its place, the sanity check
-on messages to the user fails some of the reference's own messages, so that
-verdict is not Gaia2's and is not a step of the pipeline above. The analysis
+is the trial's reward until `gaia2-judge SPEC` adds the LLM checks of the text
+the agent wrote. Its judge model is the spec's `judge`,
+`configs/sail/judge.yaml` (the cheapest model on Sail's balanced tier, about
+$0.12 per 156 sessions), or `--judge-model FILE`: only the judge runs on Sail,
+the agent on the `--model` file. Gaia2's own judge model is
+Llama-3.3-70B-Instruct. The analysis
 writes `gaia2.csv` and `gaia2_conditions.csv` next to its other tables
 (docs/DATA.md). The harness differs from Gaia2's own runner and agent in how
 time passes, the agent loop, the prompt and the judge (docs/DESIGN.md,

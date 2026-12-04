@@ -1525,19 +1525,24 @@ engine's included) means no verdict: `success` null and `error` set, a grader
 failure. The
 verifier's reward is that verdict. `subagents-bench gaia2-judge SPEC` judges
 the saved events again with the official judge, its LLM checks of the text the
-agent wrote included (the sweep's writer model at temperature 0, through our
-client: ARE's LiteLLM engine rewrites True/False in replies), keeps the hard
+agent wrote included (at temperature 0, through our client: ARE's LiteLLM
+engine rewrites True/False in replies), keeps the hard
 verdict as `gaia2_verdict_hard.json` and rewrites the trial's rewards
 (`reward_hard` keeps the old one); it stops at a billing error (exit 3),
 leaves a trial's files as they were on any other error, and reads a trial's
-relative task path against the spec's root. Gaia2's own judge model is
-Llama-3.3-70B-Instruct, served neither on Sail nor on Prime. With
-DeepSeek-V4.1-Flash in its place, ARE's sanity check on a message to the user
-(which sees the call as `content: ...`) rejected the reference's own message of
-`universe_27_daamy9` in 2 of 2 tries and a plain correct message of the agent's,
-calling the `content:` prefix a technical artifact. So that verdict is not
-Gaia2's: the reward stays the hard verdict, and `gaia2-judge` is for a judge
-model that passes the reference's own messages. Preflight's oracle replays
+relative task path against the spec's root. Its judge model is
+`--judge-model FILE`, else the spec's `judge` (a model file, loaded and checked
+with the spec), else the writer model. The Gaia2 specs' judge is
+`configs/sail/judge.yaml`, the cheapest model on Sail's balanced tier
+(DeepSeek-V4-Flash-0731; flex is background-only and may queue a run's first
+call for an hour): only the judge runs on Sail, the agent on the model given
+with `--model`. Gaia2's own judge model is Llama-3.3-70B-Instruct (on Prime at
+about $1.85 per 156 sessions, against about $0.12 for the Sail judge). A judge
+model must pass the reference's own messages: DeepSeek-V4.1-Flash on Prime,
+tried as a stand-in, rejected the reference's message of `universe_27_daamy9`
+in ARE's sanity check on messages to the user (which sees the call as
+`content: ...`) in 2 of 2 tries, calling the `content:` prefix a technical
+artifact. Preflight's oracle replays
 each scenario's reference actions and judges them (`Gaia2OracleAgent`).
 
 **How it differs from Gaia2's own runs.** Gaia2's numbers come from ARE's
@@ -1564,9 +1569,10 @@ runner and its one agent, which this harness replaces:
 - *Turns.* ARE's turn check wants exactly k messages, runs the full judge with
   its LLM checks and stops the run on a failure; ours wants at least k, runs
   the hard checks and records a failure (the verdict is the same).
-- *Scoring.* The reward is the judge without its LLM checks, so text that is
-  wrong in an action with the right calls, ids and times passes; 156 scenarios
-  and one run each, where Gaia2 has 160, three runs and Llama-3.3-70B as judge.
+- *Scoring.* The session's reward is the judge without its LLM checks, so text
+  that is wrong in an action with the right calls, ids and times passes, until
+  `gaia2-judge` adds them with the Sail judge; 156 scenarios and one run each,
+  where Gaia2 has 160, three runs and Llama-3.3-70B as judge.
 
 So a success rate here is not Gaia2's number for the model; comparisons between
 conditions of this harness are the clean ones.
