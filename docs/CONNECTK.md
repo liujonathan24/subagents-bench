@@ -42,6 +42,17 @@ completions of Prime (`chat_format: deepseek-v4.1`).
 
 **Runs.** 3 conditions × 3 budgets × 5 rounds = 45 sessions (`configs/sweeps/connectk_time.yaml`).
 
+**Prime access.** Harbor runs the task VMs on Prime (`harbor.environment: prime`, the `prime` extra). The model
+calls and the sandboxes both use the login of the prime CLI (`prime login`). A `PRIME_API_KEY` in `.env` is not
+necessary. If it is set, it takes priority.
+
+**Smoke** (`configs/sweeps/connectk_time_smoke.yaml`, 2026-12-04). One 3-minute session for each of `posts` and
+`events`. Both agents read the code, started training in the background, submitted, and then ended the session at
+about 140 s. The held-out scores were 0.13 (`posts`) and 0.03 (`events`). In `posts`, the posts came after the
+commands, at +0:30, +1:15 and +2:15. No post stopped a call, because every call was short. In `events`, each
+reasoning started with the event lines. The `events` agent also tried to write a network with hand-set weights. It
+submitted the trained network, but the grader cannot tell the difference.
+
 ## The task
 
 `python -m subagents_bench.connectk.task tasks/connectk --image IMAGE` writes the harbor task. The generated

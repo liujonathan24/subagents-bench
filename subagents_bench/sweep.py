@@ -42,7 +42,7 @@ from .cot_clock import CotClock, prompt_parity
 from .hints import (ANSWERS_VERSION, GENERATED, HINTS_DIR_ENV, HintError, fetch_source, generate_questions, generate_reports,
                     grade_replies, load_questions, load_reports, load_subtasks, n_slots, schedule, write_questions,
                     write_reports)
-from .llm import OPTIONAL_KEY, PROVIDERS, BillingError, ChatClient, Message, ProviderError, ToolSpec
+from .llm import OPTIONAL_KEY, PROVIDERS, BillingError, provider_key, ChatClient, Message, ProviderError, ToolSpec
 from .records import git_commit
 
 AGENT = "subagents_bench.harness.harbor_agent:OrchestratorAgent"
@@ -918,7 +918,12 @@ def _preflight(spec: Spec, oracle: bool) -> int:
           else "not found: run scripts/setup.sh")
     for provider in sorted({m.provider for m in sweep_models(spec)} - OPTIONAL_KEY):  # vllm: the request checks it
         var = PROVIDERS[provider][1]
-        check(var, bool(os.environ.get(var)), "set" if os.environ.get(var) else "missing: add it to .env")
+        if os.environ.get(var):
+            check(var, True, "set")
+        elif provider == "prime" and provider_key(provider):
+            check(var, True, "not set: using the prime CLI's login (~/.prime/config.json)")
+        else:
+            check(var, False, "missing: add it to .env" + (" or run `prime login`" if provider == "prime" else ""))
     if spec.dataset_path is not None:  # a registry dataset is resolved by harbor itself
         missing = [t for t in spec.tasks if not (spec.dataset_path / t / "task.toml").is_file()]
         check("dataset_path", not missing, f"{len(spec.tasks)} tasks under {spec.dataset_path}" if not missing

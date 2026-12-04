@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 import httpx
@@ -226,6 +227,31 @@ class _Retry(Exception):
 # prompt, and the model answers with one call; that call records ``one_call_retry``.
 ONE_CALL_NOTE = ("\n\n[Note: your previous reply to this request could not be delivered because it held more than "
                  "one tool call. Reply with exactly one tool call.]")
+
+
+PRIME_CLI_CONFIG = Path.home() / ".prime" / "config.json"
+PRIME_LOGIN_HINT = " (and the prime CLI is not logged in: run `prime login`)"
+
+
+def prime_cli_login(path: Path | None = None) -> dict[str, str]:
+    """The prime CLI's login (``prime login``, ``~/.prime/config.json``): its ``api_key`` and ``team_id``, the
+    ones the CLI itself and harbor's Prime sandboxes use. {} when there is none."""
+    try:
+        data = json.loads((path or PRIME_CLI_CONFIG).read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: data[k] for k in ("api_key", "team_id") if isinstance(data.get(k), str) and data[k]}
+
+
+def provider_key(provider: str) -> str | None:
+    """A provider's API key: its environment variable; for Prime, else the prime CLI's login. Only a key from the
+    environment comes with the environment's team (PRIME_TEAM_ID); the CLI's key comes with the CLI's team."""
+    key = os.environ.get(PROVIDERS[provider][1])
+    if not key and provider == "prime":
+        key = prime_cli_login().get("api_key")
+    return key or None
 
 
 def chat_url(cfg: ModelConfig) -> str:
@@ -515,15 +541,20 @@ class ChatClient:
         return acc, t_first
 
     def headers(self) -> dict[str, str]:
-        """The request headers: the API key (optional for vllm) and the provider's own headers."""
-        key = os.environ.get(self._key_var)
+        """The request headers: the API key (optional for vllm) and the provider's own headers. Prime falls back
+        to the prime CLI's login (:func:`prime_cli_login`) for a key or team id the environment does not set."""
+        key = provider_key(self.cfg.provider)
         if not key and self.cfg.provider not in OPTIONAL_KEY:
-            raise ProviderError(f"{self._key_var} is not set", n_attempts=0)
+            raise ProviderError(f"{self._key_var} is not set{PRIME_LOGIN_HINT if self.cfg.provider == 'prime' else ''}",
+                                n_attempts=0)
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         if self.cfg.provider == "sail":
             headers["X-Sail-Completion-Window"] = self.cfg.completion_window or "balanced"
-        elif os.environ.get("PRIME_TEAM_ID"):
-            headers["X-Prime-Team-ID"] = os.environ["PRIME_TEAM_ID"]
+        elif self.cfg.provider == "prime":
+            team = os.environ.get("PRIME_TEAM_ID") or (None if os.environ.get("PRIME_API_KEY")
+                                                       else prime_cli_login().get("team_id"))
+            if team:
+                headers["X-Prime-Team-ID"] = team
         return headers
 
     def complete(self, system: str, messages: list[Message], tools: list[ToolSpec],

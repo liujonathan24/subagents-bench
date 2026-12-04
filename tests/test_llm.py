@@ -527,6 +527,25 @@ def test_prime_and_sail_still_need_their_key(monkeypatch):
         client(Server(), provider="prime").complete("sys", USER, [])
 
 
+def test_prime_falls_back_to_the_prime_cli_login(monkeypatch, tmp_path):
+    from subagents_bench import llm
+    login = tmp_path / "config.json"
+    login.write_text(json.dumps({"api_key": "cli-key", "team_id": "team-cli", "user_name": "u"}))
+    monkeypatch.setattr(llm, "PRIME_CLI_CONFIG", login)
+    monkeypatch.delenv("PRIME_API_KEY")
+    monkeypatch.delenv("PRIME_TEAM_ID", raising=False)
+    h = client(Server(), provider="prime").headers()
+    assert h == {"Authorization": "Bearer cli-key", "X-Prime-Team-ID": "team-cli"}
+    monkeypatch.setenv("PRIME_API_KEY", "env-key")  # the environment's key wins, without the CLI's team
+    assert client(Server(), provider="prime").headers() == {"Authorization": "Bearer env-key"}
+    monkeypatch.setenv("PRIME_TEAM_ID", "team-env")
+    assert client(Server(), provider="prime").headers()["X-Prime-Team-ID"] == "team-env"
+    login.write_text("not json")
+    monkeypatch.delenv("PRIME_API_KEY")
+    with pytest.raises(ProviderError, match="PRIME_API_KEY is not set .*prime login"):
+        client(Server(), provider="prime").headers()
+
+
 def test_base_url_only_with_vllm():
     from subagents_bench.config import ConfigError, from_dict
 
