@@ -17,6 +17,7 @@ import pandas as pd
 
 from ..config import SCOPES, STRATEGIES
 from ..cot_clock import STAMP_LIKE
+from ..tool_clock import arg_strings
 from . import estimates, fixes
 from .gaia2 import gaia2_conditions, gaia2_rows, is_gaia2
 from .fairplay import tool_flags
@@ -107,8 +108,12 @@ def clock_health(ep: dict, recs: dict[str, list[dict]]) -> dict[str, Any]:
     without (``n_model_event_lines``: the model writing events itself, labels's included) and
     ``orch_stamp_pause_sec`` the interval clock's stamp pauses, each summed; ``orch_latency_median_sec`` the median
     time to a call's first chunk (Prime's load); ``orch_reply_stamps`` the stamps in the text of the replies the user
-    read (replies.jsonl), clock lines leaked to the user."""
-    calls = [c for c in recs.get("calls", []) if c.get("role") == "orchestrator" and c.get("error") is None]
+    read (replies.jsonl), clock lines leaked to the user; ``orch_arg_stamps`` the stamps in the arguments of the
+    orchestrator's tool calls (tools.jsonl, every string, each cut at 2000 characters: a stamp in an email, an app
+    action or a reply reaches the apps), in every arm; ``orch_time_lines`` the tool clock's lines the orchestrator's
+    calls received in the tool results (``n_time_lines``; docs/DESIGN.md, *Tool clock*; 0 elsewhere)."""
+    every = [c for c in recs.get("calls", []) if c.get("role") == "orchestrator"]
+    calls = [c for c in every if c.get("error") is None]
     t0, wall = ep.get("session_t0"), ((ep.get("config") or {}).get("interactive") or {}).get("wall_clock_sec")
     mid = t0 + wall / 2 if t0 is not None and wall is not None else None
     think = [call_think_sec(c) for c in calls]
@@ -125,6 +130,9 @@ def clock_health(ep: dict, recs: dict[str, list[dict]]) -> dict[str, Any]:
         "orch_latency_median_sec": _median([c["t_first_chunk"] - c["t_start"] for c in calls
                                             if c.get("t_first_chunk") is not None]),
         "orch_reply_stamps": sum(len(STAMP_LIKE.findall(x.get("text") or "")) for x in recs.get("replies", [])),
+        "orch_arg_stamps": sum(len(STAMP_LIKE.findall(a)) for x in recs.get("tools", [])
+                               if x.get("role") == "orchestrator" for a in arg_strings(x.get("arguments"))),
+        "orch_time_lines": sum(c.get("n_time_lines") or 0 for c in every),
     }
 
 

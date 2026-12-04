@@ -123,6 +123,19 @@ class Orchestrator:
         orchestrator's previous call (InteractiveOrchestrator._call_clock)."""
         return self.cot_clock
 
+    def _call_options(self) -> dict[str, Any]:
+        """More arguments for this step's ``rec.llm`` (none here: the call is made as it always was). The interactive
+        clock twins add the time interrupt's ``stop_rule`` and the records' ``extra`` fields."""
+        return {}
+
+    def _result_text(self, tc: ToolCall, out: ToolOutput) -> str:
+        """A tool call's result as the model reads it (the interactive tool clock adds its time lines)."""
+        return out.text
+
+    def _step_fields(self) -> dict[str, Any]:
+        """More fields for this step's ``steps.jsonl`` record (none here; the interactive clock twins add theirs)."""
+        return {}
+
     def _step(self, step: int) -> str | None:
         """One step -> an exit reason, or None to go on. Its step record is written in any case."""
         t_start = time.time()
@@ -133,7 +146,7 @@ class Orchestrator:
         try:
             try:
                 r, call_id = self.rec.llm(self.who, self.rt.orch_client, self.system, self.messages, self.specs, step,
-                                          self._interrupt, self._call_clock())
+                                          self._interrupt, self._call_clock(), **self._call_options())
             except CallInterrupted as e:  # the next step delivers what interrupted it
                 interrupted, call_id = True, getattr(e, "call_id", None)
                 self.last_interrupt_cause = getattr(getattr(e, "cancel", None), "cause", None)
@@ -160,7 +173,7 @@ class Orchestrator:
                     continue
                 out = self._tool(tc, step, call_id, groups)
                 finished = tc.name == "finish" and self.has_finish
-                results.append(ToolResult(tc.id, out.text, out.is_error))
+                results.append(ToolResult(tc.id, self._result_text(tc, out), out.is_error))
                 if self.rec.stop_event.is_set():
                     raise AgentStopped("episode stopped")
             last = results[-1]
@@ -171,6 +184,7 @@ class Orchestrator:
             self.rec.write("steps", {
                 "step": step, "call_id": call_id, "t_start": t_start, "t_llm_end": t_llm_end, "t_end": time.time(),
                 "tool_names": names, "group_ids": groups, "finished": finished, "interrupted": interrupted,
+                **self._step_fields(),
             })
 
     def _tool(self, tc: ToolCall, step: int, call_id: str, groups: list[str]) -> ToolOutput:

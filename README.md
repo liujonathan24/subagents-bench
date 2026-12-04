@@ -806,6 +806,13 @@ mkdir -p jobs/swe_interactive_cot_events/hints && cp data/questions/*.questions.
 scripts/run_experiment.sh configs/sweeps/swe_interactive_cot_events.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml --jobs-at-once 15
 ```
 
+The tool clock (`interactive.tool_clock: true`; docs/DESIGN.md, *Tool clock*)
+writes the event clock's lines for each tool call into the call's result on the
+chat endpoint, where the baseline runs, instead of the reasoning: the result
+opens with "[3:10 elapsed] <tool> started" and closes with "[3:12 elapsed]
+<tool> ended". The harness writes them; the tools are unchanged.
+`gaia2_time_cot.yaml` runs it next to the event clock.
+
 ### Models: the same sweeps on Prime Inference
 
 The DeepSeek runs used Sail, which serves few of the models issue #23 compares;
@@ -853,8 +860,9 @@ the user's apps (contacts, calendar, emails, two messaging apps, shopping,
 apartments, cabs, city, files) are its tools, the scenario's task is message
 #1, and the scenario's timed events that notify (new emails and messages,
 calendar invites, cancellations; 355 in the split, a median of 2 per scenario)
-arrive as the apps' notifications. Nothing else is sent: no status checks,
-questions or response timers. Gaia2's judge checks each action against the
+arrive as the apps' notifications. Nothing else that asks for anything is
+sent: no status checks, questions or response timers (gaia2_time_cot's clocks
+add the time, with no id and nothing to answer). Gaia2's judge checks each action against the
 scenario's reference, its time included (-10/+25 s around the reference's
 delay after what it reacts to).
 
@@ -871,7 +879,7 @@ scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
 | Spec | Conditions |
 |---|---|
 | `gaia2_time.yaml` | `single_baseline`: the agent alone with the task; 7-minute sessions, 156 scenarios (the 4 whose reference fails ARE's own judge left out) |
-| `gaia2_time_cot.yaml` | the clock in the reasoning, the time since the session started: `single_baseline`, `single_baseline_cot_event_session` (the event clock: a line per event at the start of each call's reasoning) and `single_baseline_cot_session` (the interval clock: a stamp about every second of reasoning) |
+| `gaia2_time_cot.yaml` | the event clock, the time since the session started: `single_baseline`, `single_baseline_cot_event_session` (a line per event at the start of each call's reasoning) and `single_baseline_tool_event_session` (the tool clock: each tool result opens with its call's "started" line and closes with its "ended" line) |
 | `gaia2_time_smoke.yaml` | the three conditions of `gaia2_time_cot.yaml` on a single-turn and a two-turn scenario |
 
 The session writes the verdict of Gaia2's judge without its LLM checks, which

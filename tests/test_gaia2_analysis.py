@@ -271,11 +271,12 @@ def test_no_gaia2_session_no_gaia2_tables(tmp_path):
 @pytest.mark.parametrize("cond, setting, harness, clock", [
     ("single_baseline", "single", None, None),
     ("single_baseline_cot_event_session", "single (session event clock)", "event", "session"),
-    ("single_baseline_cot_session", "single (session clock)", "interval", "session"),
+    ("single_baseline_tool_event_session", "single (session event clock, tool results)", "tool_event", "session"),
 ])
 def test_condition_names_of_the_gaia2_sweeps(cond, setting, harness, clock):
     """The Gaia2 sweeps' conditions (gaia2_time, gaia2_time_cot): one agent alone (setting ``single``) at L0, without
-    a clock or with the event clock or the interval clock, both showing the time since the session started."""
+    a clock or with the event clock in the reasoning or in the tool results, both showing the time since the session
+    started."""
     assert setting_level(cond) == (setting, "L0")
     assert clock_of(cond) == ("single", harness, clock)
     assert level_of(cond) == (("single", 0) if harness is None else None)  # the monitor's levels: no clock
@@ -288,6 +289,33 @@ def test_levels_rows_of_a_clock_condition(jobs):
                             None if pd.isna(r["clock"]) else r["clock"]) for _, r in lv.iterrows()}
     assert got == {"single_baseline": ("single", "L0", "single", "none", None),
                    CLOCK: ("single (session event clock)", "L0", "single", "event", "session")}
+
+
+TOOL = "single_baseline_tool_event_session"
+
+
+def test_tables_of_the_tool_clock(tmp_path):
+    """gaia2_time_cot's tool clock gets its own rows in the Gaia2 tables and in levels.csv, named by its channel, and
+    the clock's health columns count its time lines and the stamps in the apps' actions (0 for the baseline)."""
+    j = tmp_path / "jobs" / "gaia2_time_cot"
+    solved_session(j)
+    d = solved_session(j, cond=TOOL)
+    calls = [json.loads(x) for x in (d / "agent" / "calls.jsonl").read_text().splitlines()]
+    calls[0].update(time_channel="tool_event", n_time_lines=0)
+    calls[1].update(time_channel="tool_event", n_time_lines=4)
+    jl(d / "agent" / "calls.jsonl", calls)
+    tools = [json.loads(x) for x in (d / "agent" / "tools.jsonl").read_text().splitlines()]
+    tools[1]["arguments"]["content"] = "Sure [0:42 elapsed]"  # the time leaked into an app action
+    jl(d / "agent" / "tools.jsonl", tools)
+    tables = build_tables(load_trials(j), PRICES)
+    conds = by_condition(tables["gaia2_conditions"])
+    assert set(conds) == {"single_baseline", TOOL} and all(conds[c]["n_valid"] == 1 for c in conds)
+    lv = {r["condition"]: (r["setting"], r["level"], r["base_setting"], r["clock_harness"], r["clock"])
+          for _, r in tables["levels"].iterrows()}
+    assert lv[TOOL] == ("single (session event clock, tool results)", "L0", "single", "tool_event", "session")
+    eps = by_condition(tables["episodes"])
+    assert (eps[TOOL]["orch_time_lines"], eps[TOOL]["orch_arg_stamps"]) == (4, 1)
+    assert (eps["single_baseline"]["orch_time_lines"], eps["single_baseline"]["orch_arg_stamps"]) == (0, 0)
 
 
 # --- the final figures and costs, and crash guards for empty tables ------------------------------

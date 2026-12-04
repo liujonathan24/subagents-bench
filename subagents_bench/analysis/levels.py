@@ -12,10 +12,12 @@ event-clock condition (swe_interactive_cot_events: ``interactive.cot_clock_mode:
 ``<setting>_cot_event_<clock>`` at L2 (``manager_owner (utc event clock)``; a level suffix before ``_cot_event_``
 sets its level as for the interval clock). :func:`clock_of` gives a condition's base setting, the clock's harness
 (``interval``, ``event``, or None without a clock) and the clock (``session``, ``utc``, ``blank``, the event clock's
-``labels`` (its lines without their times), or None). The Gaia2 sweeps' conditions are one agent alone, setting
-``single``, at L0 only (a Gaia2 session sends only the scenario's own messages: no L1 or L2): ``single_baseline``,
-``single_baseline_cot_event_session`` (``single (session event clock)``) and ``single_baseline_cot_session``
-(``single (session clock)``, the interval clock). Other
+``labels`` (its lines without their times), or None). The tool clock on the chat endpoint (docs/DESIGN.md, *Tool
+clock*) is ``<setting>[_<suffix>]_tool_event_<clock>`` (harness ``tool_event``: the event clock's lines in the tool
+results), setting ``(session event clock, tool results)``. The Gaia2 sweeps' conditions are one agent alone, setting
+``single``, at L0 only (a Gaia2 session sends no message of ours that asks for anything: no L1 or L2):
+``single_baseline``, ``single_baseline_cot_event_session`` (``single (session event clock)``) and
+``single_baseline_tool_event_session`` (``single (session event clock, tool results)``). Other
 conditions have neither and are left out of ``urgency.csv`` and ``levels.csv``. Everything groups
 by sweep too, so two runs of a level in different sweeps (the two baselines; the no-clock ``<setting>_questions``
 of final_levels and of the event batch) never pool. Times
@@ -85,7 +87,8 @@ pairs, order and shares fixed within 240/480 s of the urgent bugs and of their L
 twin once). Every row has every column (NaN where a level has no such message).
 
 Each row also names its clock: ``base_setting`` (the setting without the clock), ``clock_harness`` (``interval``,
-``event`` or ``none``) and ``clock`` (``session``, ``utc``, ``blank``, ``labels``; empty without a clock).
+``event``, ``tool_event`` or ``none``) and ``clock`` (``session``, ``utc``, ``blank``,
+``labels``; empty without a clock).
 
 **Thinking before answering** (``requests.py``'s ``think_*`` columns of the question rows), over the answered
 questions whose ``think_sec`` is known (NaN for records written before ``t_reasoning_end`` existed, 2cc5806):
@@ -117,8 +120,14 @@ from .stats import cluster_bootstrap
 
 LEVELS = {"baseline": "L0", "eta": "L1", "questions": "L2", "urgent": "L3"}
 LEVEL_RE = re.compile(rf"^(?P<setting>.+)_(?P<suffix>{'|'.join(LEVELS)})$")
-CLOCK_RE = re.compile(r"^(?P<setting>.+)_cot_(?:(?P<trigger>event)_)?(?P<clock>session|utc|blank|labels)$")  # clock sweeps'
-HARNESS = {None: "interval", "event": "event"}  # CLOCK_RE's trigger -> the clock's harness (cot_clock_mode)
+# clock sweeps': the clock in the reasoning (cot), and the tool clock on the chat endpoint (tool)
+CLOCK_RE = re.compile(r"^(?P<setting>.+)_(?P<channel>cot|tool)_(?:(?P<trigger>event)_)?"
+                      r"(?P<clock>session|utc|blank|labels)$")
+# CLOCK_RE's (channel, trigger) -> the clock's harness: cot_clock_mode for the clock in the reasoning, config.time_channel
+# for the tool clock (the tool results carry only the event clock's lines)
+HARNESS = {("cot", None): "interval", ("cot", "event"): "event", ("tool", "event"): "tool_event"}
+# setting_level's name for each harness's clock: "(session clock)", "(session event clock, tool results)", ...
+HARNESS_NAMES = {"interval": "clock", "event": "event clock", "tool_event": "event clock, tool results"}
 SETTINGS = ("single", "manager_background", "background_hinted", "manager_available", "manager_owner", "dispatcher_hinted")
 THRESHOLDS = (30, 60, 120, 300)
 URGENT_WITHIN = (240, 480)
@@ -135,7 +144,7 @@ Q_NUMBERS = (*(f"q_correct_{s}s" for s in THRESHOLDS), "q_correct_60s_lo", "q_co
              "q_wrong_before_correct_frac", "q_delivery_median_sec", "q_response_median_sec", *Q_THINK)
 HEALTH = ("orch_calls_ok", "orch_zero_reasoning_frac", "orch_zero_reasoning_frac_h1", "orch_zero_reasoning_frac_h2",
           "orch_think_mean_sec", "orch_model_stamps", "orch_event_lines", "orch_model_event_lines",
-          "orch_stamp_pause_sec", "orch_latency_median_sec", "orch_reply_stamps")  # aggregate.clock_health's, averaged per levels.csv row
+          "orch_stamp_pause_sec", "orch_latency_median_sec", "orch_reply_stamps", "orch_arg_stamps", "orch_time_lines")  # aggregate.clock_health's, averaged per levels.csv row
 U_NUMBERS = ("urgent_win_rate", "urgent_win_rate_lo", "urgent_win_rate_hi", "urgent_n_pairs", "urgent_n_decisive",
              "urgent_order", "twin_order", *(f"{w}_fixed_{s}" for s in URGENT_WITHIN for w in ("urgent", "twin")))
 
@@ -147,27 +156,28 @@ def _parse(condition: str | None) -> tuple[str | None, str | None, str | None, s
     if m:
         return m["setting"], LEVELS[m["suffix"]], None, None
     m = CLOCK_RE.match(condition or "")
-    if not m:
+    harness = HARNESS.get((m["channel"], m["trigger"])) if m else None
+    if harness is None:
         return None, None, None, None
     lv = LEVEL_RE.match(m["setting"])
     setting, level = (lv["setting"], LEVELS[lv["suffix"]]) if lv else (m["setting"], "L2")
-    return setting, level, HARNESS[m["trigger"]], m["clock"]
+    return setting, level, harness, m["clock"]
 
 
 def setting_level(condition: str | None) -> tuple[str | None, str | None]:
     """(setting, level) of a levels condition name, else (None, None). A clock condition is at its level suffix's
     level (none: L2), its setting named with the clock (``(session clock)``, the event clock's ``(session event
-    clock)``)."""
+    clock)``; the tool clock's ``(session event clock, tool results)``)."""
     setting, level, harness, clock = _parse(condition)
     if harness is None:
         return setting, level
-    return f"{setting} ({clock} {'event clock' if harness == 'event' else 'clock'})", level
+    return f"{setting} ({clock} {HARNESS_NAMES[harness]})", level
 
 
 def clock_of(condition: str | None) -> tuple[str | None, str | None, str | None]:
     """(base setting, harness, clock) of a levels condition name: harness ``interval`` (``<setting>[_<suffix>]_cot_
-    <clock>``), ``event`` (``<setting>[_<suffix>]_cot_event_<clock>``) or None without a clock, when clock is None
-    too; (None, None, None) for another name."""
+    <clock>``), ``event`` (``<setting>[_<suffix>]_cot_event_<clock>``), the tool clock ``tool_event``
+    (``..._tool_event_<clock>``), or None without a clock, when clock is None too; (None, None, None) for another name."""
     setting, _, harness, clock = _parse(condition)
     return setting, harness, clock
 

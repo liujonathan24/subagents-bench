@@ -42,6 +42,10 @@ started or UTC; a paragraph at the end of the system prompt says so. ``blank`` d
 writes nothing. With ``cot_clock_mode: events`` (*Event clock*) the time is written at every new thing the
 orchestrator does or receives instead: a line per event since its previous call (each of its tool calls starting
 and ending, each message or report delivered to it) where its next call's reasoning starts, with no stops.
+
+With ``interactive.tool_clock`` (docs/DESIGN.md, *Tool clock*; :mod:`subagents_bench.tool_clock`) the event clock's
+lines for each tool call go into its result on the chat endpoint instead: the result opens with the call's "started"
+line and closes with its "ended" line (``_result_text``). The tools and everything else are unchanged.
 """
 
 from __future__ import annotations
@@ -57,19 +61,21 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from .config import ConfigError, ExperimentConfig, cot_clock_problems
+from .config import ConfigError, ExperimentConfig, cot_clock_problems, time_channel
 from .cot_clock import CotClock, stamp_on_own_line
 from .environment import AgentStopped
 from .hints import Hint, answered_by_text
-from .llm import (BillingError, CallCancel, CallInterrupted, ChatClient, LLMError, Message, ToolCall, ToolResult,
-                  ToolSpec)
+from .llm import (BillingError, CallCancel, CallInterrupted, ChatClient, LLMError, LLMResponse, Message, ToolCall,
+                  ToolResult, ToolSpec)
 from .orchestrator import SPAWN_SPEC, Orchestrator
 from .prompts import (COT_EVENT, FIRST_HINT, NOTIFICATION_EVENT, REPORT_EVENT, REPORTED_SCOPE, UNKNOWN_TOOL, USER_EVENT,
                       WAIT_RESULT, clock, cot_clock_note, cot_events_note, cot_stamp, gaia2_interactive_prompt,
-                      gaia2_request_text, interactive_note, interactive_prompt, partial_turn, request_text, timer_event)
+                      gaia2_request_text, interactive_note, interactive_prompt, partial_turn, request_text,
+                      time_channel_note, timer_event)
 from .records import EpisodeRecorder
 from .snapshots import Snapshotter
 from .subagent import Dispatch, DispatchResult, Runtime, new_dispatch, run_dispatch
+from .tool_clock import event_lines, leak_fields
 from .timers import Timer, Timers
 from .tools import ToolOutput, truncate
 
@@ -122,8 +128,9 @@ REPLY_ITEM = {"type": "integer", "description": "For a message that lists severa
 BUNDLE_REPLY_SPEC = ToolSpec(REPLY_SPEC.name, REPLY_SPEC.description,
                              {**REPLY_SPEC.parameters, "properties": {**REPLY_SPEC.parameters["properties"],
                                                                        "item": REPLY_ITEM}})
-# A Gaia2 world (interactive.world; one agent alone): the session sends only the scenario's own messages, so `wait`
-# wakes on the apps' notifications, and `reply` is about the request (#1: a message to the user in the apps)
+# A Gaia2 world (interactive.world; one agent alone): the only messages that ask for anything are the scenario's own
+# (the clocks add the time, with no id), so `wait` wakes on the apps' notifications, and `reply` is about the
+# request (#1: a message to the user in the apps)
 GAIA2_WAIT_SPEC = ToolSpec(
     "wait",
     "Pause until a notification from the apps arrives, or until timeout_sec passes.",
@@ -197,6 +204,12 @@ class InteractiveOrchestrator(Orchestrator):
         self._events_lock = threading.Lock()
         self._taken: list[tuple[float, str]] = []  # the last call's events, put back if a message interrupt drops it
         self._tool_names: set[str] = set()
+        # the tool clock on the chat endpoint (config.time_channel): tool_event, or None
+        self.time_channel = time_channel(self.icfg)
+        self._tool_times: dict[str, tuple[float, float]] = {}  # tool_call_id -> its record's start, end
+        self._tool_lines: list[tuple[float, str]] = []  # the lines written since the last call
+        self._step_tool_lines = 0  # the lines written into this step's results
+        self._call_state: dict[str, Any] = {}  # this step's call: its time channel's fields
 
     # -- the session -------------------------------------------------------------------------
 
@@ -226,6 +239,8 @@ class InteractiveOrchestrator(Orchestrator):
             self._start_user_timers()
             if self.icfg.cot_clock is not None:
                 self._start_cot_clock()
+            if self.time_channel is not None:
+                self._start_time_channel()
             self.rec.transcript(self.who, Message("system", self.system))
             template = REPORTED_SCOPE if self.icfg.scope == "reported" and self.world is None else FIRST_HINT
             note = f"\n\n{self.icfg.session_note.strip()}" if self.icfg.session_note else ""
@@ -302,6 +317,23 @@ class InteractiveOrchestrator(Orchestrator):
         self.system += cot_clock_note(kind, self.icfg.cot_clock_every_sec, t0, self.icfg.wall_clock_sec,
                                       own_line=stamp_on_own_line(self.cfg.orchestrator), utc_offset=off)
 
+    def _start_time_channel(self) -> None:
+        """The tool clock, from the session's start: the system prompt's paragraph, and the tool records that give
+        each result's lines."""
+        self._tool_names = {s.name for s in self.specs}
+        self.rec.add_tool_listener(self._on_tool_time)
+        self.system += time_channel_note(self.time_channel, self.t0)
+
+    def _stamp(self, t: float) -> str:
+        """The tool clock's time: the session clock, "[3:12 elapsed]"."""
+        return cot_stamp("session", t, self.t0)
+
+    def _tool_label(self, name: str | None, start: bool) -> str:
+        """The event clock's label for one of the orchestrator's tool calls starting or ending (lowercased: a Gaia2
+        world's app tools are "App__action"; a tool not in the session's specs is UNKNOWN_TOOL)."""
+        tool = name.lower() if name in self._tool_names else UNKNOWN_TOOL
+        return COT_EVENT["tool_start" if start else "tool_end"].format(tool=tool)
+
     def _event(self, t: float, label: str) -> None:
         """One event for the event clock's next line (a no-op without it)."""
         with self._events_lock:
@@ -312,10 +344,57 @@ class InteractiveOrchestrator(Orchestrator):
         """The event clock: each of the orchestrator's own tool calls starting and ending (subagents' never)."""
         if r.get("role") != "orchestrator" or r.get("agent_id") != self.who.agent_id:
             return
-        # lowercased: a Gaia2 world's app tools are "App__action" (SWE-sweep's names are lowercase already)
-        name = r["name"].lower() if r.get("name") in self._tool_names else UNKNOWN_TOOL
-        self._event(r["t_start"], COT_EVENT["tool_start"].format(tool=name))
-        self._event(r["t_end"], COT_EVENT["tool_end"].format(tool=name))
+        self._event(r["t_start"], self._tool_label(r.get("name"), True))
+        self._event(r["t_end"], self._tool_label(r.get("name"), False))
+
+    # -- the tool clock on the chat endpoint -------------------------------------------------
+
+    def _on_tool_time(self, r: dict[str, Any]) -> None:
+        """tool_event: each of the orchestrator's own tool calls' start and end, from its record (the event clock's
+        times), for its result's lines (``_result_text``, right after the call in the same thread)."""
+        if r.get("role") == "orchestrator" and r.get("agent_id") == self.who.agent_id and r.get("tool_call_id"):
+            self._tool_times[r["tool_call_id"]] = (r["t_start"], r["t_end"])
+
+    def _result_text(self, tc: ToolCall, out: ToolOutput) -> str:
+        """tool_event: the result opens with its call's "[3:12 elapsed] <tool> started" line and closes with its
+        "[3:14 elapsed] <tool> ended" line (the step note follows the last result's, as without them)."""
+        if self.time_channel != "tool_event":
+            return out.text
+        times = self._tool_times.pop(tc.id, None)
+        if times is None:  # every tool call is recorded through rec.tool, so its times are there
+            return out.text
+        events = [(times[0], self._tool_label(tc.name, True)), (times[1], self._tool_label(tc.name, False))]
+        start, end = event_lines(events, self._stamp)
+        self._tool_lines += events
+        self._step_tool_lines += 2
+        return f"{start}\n{out.text}\n{end}"
+
+    def _call_options(self) -> dict[str, Any]:
+        """The tool clock's arguments to ``rec.llm`` for this step's call: the records' fields (``_call_fields``)."""
+        if self.time_channel is None:
+            return {}
+        sent, self._tool_lines = self._tool_lines, []
+        self._call_state = {"time_channel": self.time_channel, "n_time_lines": len(sent),
+                            "time_events": [{"t": round(t, 3), "event": label} for t, label in sent]}
+        return {"extra": self._call_fields}
+
+    def _call_fields(self, record: dict[str, Any], r: LLMResponse | None, cancel: CallCancel | None) -> dict[str, Any]:
+        """The tool clock's calls.jsonl fields (docs/DATA.md): the lines the call's prompt gained in the tool results
+        since the previous call (``n_time_lines``, ``time_events``), and the stamps and event lines the model wrote
+        itself (``tool_clock.leak_fields``)."""
+        if r is not None:
+            leaks = leak_fields(r.reasoning, r.text, [c.arguments for c in r.tool_calls])
+        else:
+            reasoning, text = cancel.streamed() if cancel is not None else ("", "")
+            leaks = leak_fields(reasoning, text, [])
+        return {**self._call_state, **leaks}
+
+    def _step_fields(self) -> dict[str, Any]:
+        """The tool clock's steps.jsonl field: the time lines written into the step's tool results."""
+        if self.time_channel is None:
+            return {}
+        n, self._step_tool_lines = self._step_tool_lines, 0
+        return {"n_tool_time_lines": n}
 
     def _call_clock(self) -> Any:
         """The clock for this step's call: with the event clock, the events since the last call (in time order,
@@ -390,6 +469,8 @@ class InteractiveOrchestrator(Orchestrator):
             self.timers.close()
         if self._events is not None:
             self.rec.remove_tool_listener(self._on_tool_record)
+        if self.time_channel == "tool_event":
+            self.rec.remove_tool_listener(self._on_tool_time)
         self.rec.update(n_elided_results=self.n_elided)
 
     def _nothing_left(self) -> bool:

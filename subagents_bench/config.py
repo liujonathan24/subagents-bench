@@ -167,12 +167,18 @@ class InteractiveConfig:
     # cot_clock_every_sec is not used. Needs a Prime orchestrator with a chat_format. With events, cot_clock may also
     # be labels: the same lines without their times ("bash ended"), the control for the text itself.
     cot_clock_mode: str = "interval"
+    # tool_clock (docs/DESIGN.md, *Tool clock*): the event clock's lines for each of the orchestrator's tool calls,
+    # written by the harness into the call's result on the chat endpoint instead of the reasoning: every result opens
+    # with "[3:12 elapsed] <tool> started" and closes with "[3:14 elapsed] <tool> ended" (the step note stays last).
+    # The tools themselves are unchanged. One time channel per condition: cot_clock and tool_clock exclude each other.
+    tool_clock: bool = False
     # The world the agent acts in (docs/DESIGN.md, *Gaia2*): null, the task's container (SWE-sweep); gaia2, a Gaia2
     # scenario run in real time in this process (subagents_bench.gaia2), whose apps' tools replace the container's.
-    # A Gaia2 session is one agent alone (topology single) with every app tool, and it sends only the scenario's own
-    # messages: its task, message #1 (a reply to it goes to Gaia2's user, whose judge checks it), and the apps'
-    # notifications (new emails, messages, ...), delivered like messages; ``notifications`` is ARE's verbosity
-    # (medium: Gaia2's default). No questions, status checks, response timers or interrupts.
+    # A Gaia2 session is one agent alone (topology single) with every app tool, and its only messages that ask for
+    # anything are the scenario's own: its task, message #1 (a reply to it goes to Gaia2's user, whose judge checks
+    # it), and the apps' notifications (new emails, messages, ...), delivered like messages; ``notifications`` is ARE's
+    # verbosity (medium: Gaia2's default). No questions, status checks, response timers or message interrupts. The
+    # clocks (cot_clock, tool_clock) may add the time, which asks for nothing (no id, no reply).
     world: str | None = None
     notifications: str = "medium"
 
@@ -352,6 +358,7 @@ def _check_interactive(cfg: ExperimentConfig) -> None:
         raise ConfigError(f"interactive.interrupt_max_in_row: expected an integer >= 1, got {v!r}")
     _check_timers(i)
     _check_cot_clock(i)
+    _check_time_channels(i)
     _check_world(i)
     if i.world is not None and cfg.topology != "single":
         raise ConfigError("interactive.world: a Gaia2 session is one agent alone with every app tool: set topology: "
@@ -395,7 +402,9 @@ def _check_timers(i: InteractiveConfig) -> None:
 
 def _check_world(i: InteractiveConfig) -> None:
     """A Gaia2 world has no repository (no snapshots, bugs to estimate or fix, bundles, urgency or changes of plan),
-    and its session sends only the scenario's own messages (no questions, status checks, timers or interrupts)."""
+    and its session's only messages that ask for anything are the scenario's own (no questions, status checks, timers
+    or message interrupts). The time the clocks write (``cot_clock``, ``tool_clock``) is allowed: it has no id, asks
+    for no reply and is not a message of the scenario's user."""
     if i.world is not None and i.world not in WORLDS:
         raise ConfigError(f"interactive.world: {i.world!r} is not null or one of {', '.join(WORLDS)}")
     if i.notifications not in NOTIFICATION_LEVELS:
@@ -415,7 +424,8 @@ def _check_world(i: InteractiveConfig) -> None:
            if v]
     if bad:
         raise ConfigError(f"interactive.world gaia2: a Gaia2 session sends only the scenario's own messages (its task, "
-                          f"#1, and the apps' notifications), with no repository: unset {', '.join(bad)}")
+                          f"#1, and the apps' notifications) and at most the harness's time, which asks for nothing, "
+                          f"with no repository: unset {', '.join(bad)}")
 
 
 def _check_cot_clock(i: InteractiveConfig) -> None:
@@ -434,6 +444,21 @@ def _check_cot_clock(i: InteractiveConfig) -> None:
     if i.cot_clock == "labels" and i.cot_clock_mode != "events":
         raise ConfigError("interactive.cot_clock labels is the event clock's lines without their times: it needs "
                           "cot_clock_mode events")
+
+
+def _check_time_channels(i: InteractiveConfig) -> None:
+    """The tool clock: on or off, and one time channel per condition (the reasoning or the tool results)."""
+    if not isinstance(i.tool_clock, bool):
+        raise ConfigError(f"interactive.tool_clock: expected true or false, got {i.tool_clock!r}")
+    if i.tool_clock and i.cot_clock is not None:
+        raise ConfigError("interactive: cot_clock and tool_clock each carry the time through a channel of their own (the "
+                          "reasoning, the tool results), and a condition has one: set only one of them")
+
+
+def time_channel(i: InteractiveConfig | None) -> str | None:
+    """The clock a condition runs on the chat endpoint (docs/DESIGN.md, *Tool clock*): ``tool_event``
+    (``tool_clock``), or None."""
+    return "tool_event" if i is not None and i.tool_clock else None
 
 
 def cot_clock_problems(cfg: ExperimentConfig) -> list[str]:

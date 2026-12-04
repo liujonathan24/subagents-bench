@@ -15,7 +15,8 @@ import pytest
 
 from fakes import ORCH, FakeFactory, Reply, assert_consistent, make_config, tc
 from subagents_bench import sweep
-from subagents_bench.config import ConfigError
+from subagents_bench.analysis.levels import clock_of, setting_level
+from subagents_bench.config import ConfigError, time_channel
 from subagents_bench.environment import AgentStopped
 from subagents_bench.gaia2 import schedule as gaia2_schedule
 from subagents_bench.gaia2.judge import eval_json, rewards
@@ -23,7 +24,8 @@ from subagents_bench.gaia2.world import Note
 from subagents_bench.harness.gaia2 import session_hints
 from subagents_bench.interactive import GAIA2_REPLY_SPEC, GAIA2_WAIT_SPEC, InteractiveOrchestrator
 from subagents_bench.llm import ToolSpec
-from subagents_bench.prompts import cot_events_note, cot_stamp, gaia2_interactive_prompt, gaia2_request_text
+from subagents_bench.prompts import (cot_events_note, cot_stamp, gaia2_interactive_prompt, gaia2_request_text,
+                                     time_channel_note)
 from subagents_bench.records import EpisodeRecorder
 from subagents_bench.tools import ToolOutput
 
@@ -277,6 +279,87 @@ def test_event_clock_labels_app_tools_in_lowercase():
     assert EVENT_LINE_LIKE.fullmatch("[0:12 elapsed] notification received")
 
 
+# -- the tool clock (docs/DESIGN.md, *Tool clock*) --------------------------------------------------
+
+
+def tool_clock_script():
+    """Two app calls in one reply, then a wait, then waits: the same in both arms."""
+    def orch(system, messages, tools):
+        n = sum(1 for m in messages if m.role == "assistant")
+        if n == 0:
+            return Reply(tool_calls=[tc("Calendar__get_events"), tc("SystemApp__get_current_time")])
+        return Reply(tool_calls=[tc("wait", timeout_sec=1)])
+    return orch
+
+
+def test_tool_clock_writes_start_and_end_into_every_result(tmp_path):
+    """Every tool result, each of parallel calls and wait included, opens with its call's "[m:ss elapsed] <tool>
+    started" line and closes with its "ended" line, the times of its tools.jsonl record; the step note stays last, and
+    the records count the lines."""
+    cfg = gaia2_config(tool_clock=True, wall_clock_sec=2.5)
+    _, r, f, _, _ = run_session(tmp_path, cfg, {ORCH: tool_clock_script()}, FakeWorld(notes_at=()))
+    t0 = r["episode"]["session_t0"]
+    tools = {x["tool_call_id"]: x for x in r["tools"] if x["role"] == "orchestrator"}
+    second = f[ORCH].requests[1]["messages"][-1]
+    assert second.role == "tool" and len(second.tool_results) == 2
+    for k, (res, name) in enumerate(zip(second.tool_results, ("Calendar__get_events", "SystemApp__get_current_time"))):
+        x = tools[res.call_id]
+        start = f"{cot_stamp('session', x['t_start'], t0)} {name.lower()} started"
+        end = f"{cot_stamp('session', x['t_end'], t0)} {name.lower()} ended"
+        body = f"{start}\n{name} ok\n{end}"
+        assert res.content == body if k == 0 else res.content.startswith(body + "\n\n[")  # the step note last
+    third = f[ORCH].requests[2]["messages"][-1]
+    lines = third.tool_results[0].content.split("\n")
+    assert lines[0].endswith(" wait started") and lines[1].startswith("[waited ") and lines[2].endswith(" wait ended")
+    calls = [c for c in r["calls"] if c["role"] == "orchestrator"]
+    assert all(c["time_channel"] == "tool_event" for c in calls)
+    assert [c["n_time_lines"] for c in calls[:3]] == [0, 4, 2]
+    assert [e["event"] for e in calls[1]["time_events"]] == [
+        "calendar__get_events started", "calendar__get_events ended", "systemapp__get_current_time started",
+        "systemapp__get_current_time ended"]
+    returned = [x for x in tools.values() if not x["is_error"]]  # the last wait, cut off by the end, returns nothing
+    assert len(returned) == len(tools) - 1
+    assert sum(s_["n_tool_time_lines"] for s_ in r["steps"]) == 2 * len(returned) == r["episode"]["n_tool_time_lines"]
+    assert r["episode"]["n_arg_stamps"] == 0 and r["episode"]["n_model_stamps"] == 0
+
+
+def test_tool_clock_changes_only_the_results_and_the_prompts_clock_paragraph(tmp_path):
+    """The tools (names, descriptions, parameters) are the baseline's; the system prompt is the baseline's with the
+    tool clock's paragraph at its end; the baseline arm gets no line and no new record field."""
+    world = FakeWorld(notes_at=())
+    base_cfg, tool_cfg = gaia2_config(wall_clock_sec=2.5), gaia2_config(tool_clock=True, wall_clock_sec=2.5)
+    specs = [InteractiveOrchestrator(c, world, EpisodeRecorder(tmp_path / n, c, task_name="t"), "/",
+                                     session_hints(world), FakeFactory({ORCH: []})).specs
+             for n, c in (("a", base_cfg), ("b", tool_cfg))]
+    assert specs[0] == specs[1]
+    _, rb, fb, _, _ = run_session(tmp_path / "base", base_cfg, {ORCH: tool_clock_script()}, FakeWorld(notes_at=()))
+    _, rt, ft, _, _ = run_session(tmp_path / "tool", tool_cfg, {ORCH: tool_clock_script()}, FakeWorld(notes_at=()))
+    note = time_channel_note("tool_event", rt["episode"]["session_t0"])
+    assert "## Clock" in note and "come from the harness, not from the tool" in note
+    assert ft[ORCH].requests[0]["system"] == fb[ORCH].requests[0]["system"] + note
+    assert "elapsed]" not in json.dumps([x.content for m in fb[ORCH].requests[1]["messages"] if m.role == "tool"
+                                         for x in m.tool_results]).replace("of 0:02 elapsed]", "")
+    assert not any("time_channel" in c for c in rb["calls"]) and not any("n_tool_time_lines" in s_ for s_ in rb["steps"])
+    assert "n_tool_time_lines" not in rb["episode"] and "n_time_lines" not in rb["episode"]
+
+
+def test_tool_clock_config():
+    assert time_channel(gaia2_config(tool_clock=True).interactive) == "tool_event"
+    assert time_channel(gaia2_config().interactive) is None
+    with pytest.raises(ConfigError, match="cot_clock and tool_clock"):
+        gaia2_config(tool_clock=True, cot_clock="session", cot_clock_mode="events")
+    with pytest.raises(ConfigError, match="tool_clock: expected true or false"):
+        gaia2_config(tool_clock="yes")
+
+
+def test_leak_fields_count_the_models_own_stamps():
+    from subagents_bench.tool_clock import leak_fields
+    got = leak_fields("at [0:12 elapsed] I\ncalendar__get_events ended", "Done [1:02 elapsed].",
+                      [{"content": "ok [0:42 elapsed]", "to": [{"x": "[0:43 elapsed]"}]}, {}])
+    assert got == {"n_model_stamps": 1, "n_model_event_lines": 1, "n_text_stamps": 1, "n_text_event_lines": 0,
+                   "n_arg_stamps": 2, "n_arg_event_lines": 0}
+
+
 # -- sweep -----------------------------------------------------------------------------------------
 
 
@@ -296,18 +379,21 @@ def test_gaia2_specs_and_harbor_command():
     assert cmd[cmd.index("--verifier") + 1] == "subagents_bench.harness.gaia2:Gaia2Verifier"
     oracle = sweep.harbor_cmd(s, "_oracle", agent="oracle")
     assert oracle[oracle.index("-a") + 1] == "subagents_bench.harness.gaia2:Gaia2OracleAgent"
-    arms = {"single_baseline": (None, "interval"), "single_baseline_cot_event_session": ("session", "events"),
-            "single_baseline_cot_session": ("session", "interval")}
+    # each arm: (the clock in the reasoning, its mode, the tool clock: config.time_channel)
+    arms = {"single_baseline": (None, "interval", None),
+            "single_baseline_cot_event_session": ("session", "events", None),
+            "single_baseline_tool_event_session": (None, "interval", "tool_event")}
     for name, n_tasks in (("gaia2_time_cot", 156), ("gaia2_time_smoke", 2)):
         spec = sweep.load_spec(REPO / f"configs/sweeps/{name}.yaml")
         assert len(spec.configs) == 3 and len(spec.tasks) == n_tasks and spec.judge == s.judge
-        assert {c: (cfg.interactive.cot_clock, cfg.interactive.cot_clock_mode) for c, cfg in spec.configs.items()} == arms
-        assert spec.configs["single_baseline_cot_session"].interactive.cot_clock_every_sec == 1  # the interval clock's X
-        for cfg in spec.configs.values():
+        assert {c: (cfg.interactive.cot_clock, cfg.interactive.cot_clock_mode, time_channel(cfg.interactive))
+                for c, cfg in spec.configs.items()} == arms
+        for c, cfg in spec.configs.items():
             i = cfg.interactive
             assert cfg.topology == "single" and i.world == "gaia2" and i.wall_clock_sec == 420
             assert not (i.status_every or i.questions_per_interval or i.self_timer or i.interrupt)
             assert i.respond_within_sec is None
+            assert setting_level(c)[1] == "L0" and clock_of(c)[2] == (None if c == "single_baseline" else "session")
     assert not (REPO / "configs/sweeps/gaia2_time_timer.yaml").exists()
 
 

@@ -580,10 +580,35 @@ def cot_events_note(kind: str, t0: float, wall_clock_sec: float, interrupts: boo
     return COT_EVENTS.format(what=what, example=example, meaning=meaning)
 
 
+# The tool clock (interactive.tool_clock; docs/DESIGN.md, *Tool clock*): the event clock's lines for each tool call in
+# its result on the chat endpoint instead of the reasoning, in the session clock. The paragraph is the event clock's
+# (COT_EVENTS) with only the channel changed: where the lines go, and that they come from the harness, not from the
+# tool, and need no reply. Only with it, so every other condition's prompt stays as it was.
+TOOL_EVENTS = """
+## Clock
+The harness writes into the result of each of your tool calls a line for each thing that happened to the call, with \
+its time, each on a line of its own: the tool starting, at the start, and the tool ending, at the end. For example:
+{example}
+The times are {meaning}. These lines come from the harness, not from the tool, so you can see when things happened \
+and how long they took; they need no reply. Never write such lines yourself: an event you write did not happen.
+"""
+
+
+def time_channel_note(channel: str | None, t0: float) -> str:
+    """The system prompt's paragraph for the tool clock (``config.time_channel`` ``tool_event``), in the session clock;
+    "" for None."""
+    if channel != "tool_event":
+        return ""
+    example = "\n".join([f"{cot_stamp('session', t0 + 190, t0)} wait started", WAIT_RESULT.format(sec=2),
+                         f"{cot_stamp('session', t0 + 192, t0)} wait ended"])
+    return TOOL_EVENTS.format(example=example, meaning=COT_EVENTS_MEANING["session"])
+
+
 # Gaia2 (interactive.world gaia2; docs/DESIGN.md, *Gaia2*): the user's apps, Meta's ARE simulator, in place of a
 # container, and one agent alone with every app tool. The task's instruction.md (gaia2.tasks.INSTRUCTION) describes
-# the apps and their clock; the request is message #1. The session sends only the scenario's own messages: the
-# request and the apps' notifications (no questions, status checks or response timers).
+# the apps and their clock; the request is message #1. The only messages that ask for anything are the scenario's
+# own: the request and the apps' notifications (no questions, status checks or response timers); the clocks
+# (cot_clock_note, cot_events_note, time_channel_note) may add the time, which asks for nothing.
 GAIA2_INTERACTIVE = """\
 You are an autonomous agent working for a user in a session with them: you act in the user's apps through tools. \
 The user's request is in the first user message. The user does not answer questions. When the session ends, what \

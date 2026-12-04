@@ -624,6 +624,22 @@ interrupt keeps the partial turn. The lines name messages by `#N`, so the analys
 runs it at L2 only, as the interval clock's L2 runs (the same three settings, five tasks and messages), with
 final_levels' `*_questions` as the same-batch control.
 
+**Tool clock.** `interactive.tool_clock` gives the model the event clock's lines for its tool calls through the tool
+results on the chat endpoint, where the baseline runs, instead of through the reasoning on raw completions
+(`config.time_channel` `tool_event`; `subagents_bench/tool_clock.py`). The harness, not the tools, writes them: each
+tool result opens with "[3:10 elapsed] <tool> started" and closes with "[3:12 elapsed] <tool> ended", the times of its
+`tools.jsonl` record in the session clock (`_on_tool_time`, `_result_text`, through the orchestrator's `_result_text`
+hook). Every call gets both lines, each of several parallel calls its own and `wait` too, and the step note
+(`[m:ss of m:ss elapsed]`) still follows the last result. The tools' names, descriptions and outputs are unchanged.
+Events without a tool result get no line: the implicit wait after a reply without a tool call, and the messages and
+notifications received (their headers carry `[m:ss elapsed]` already). A paragraph at the end of the system prompt
+(`prompts.time_channel_note`) says so in the event clock's words (`COT_EVENTS`) with only the channel changed: the
+lines are in the tool results, come from the harness, not from the tool, need no reply, and must never be written by
+the model. A condition has at most one of `cot_clock` and `tool_clock`. The time has no message id and asks for
+nothing, so the tool clock is allowed in a Gaia2 world and `reply` still answers only #1. The tool clock minus the
+baseline is the time through the tool results; the tool clock minus the event clock is the channel together with the
+decoding path (the chat endpoint against raw completions). Records and columns: docs/DATA.md.
+
 **Background subagents.** With `subagent.spawn_mode: background` (parallel
 strategy only), `spawn_subagents` starts each granted instruction on a pool
 of `max_concurrent` threads and returns at once, naming the subagents;
@@ -1447,11 +1463,13 @@ the verifier.
 (Meta's ARE simulator, `meta-agents-research-environments` 1.2.0, the `gaia2`
 extra) in place of a SWE-sweep task, with one agent alone in place of
 final_levels' settings: `topology: single` with every app tool, as Gaia2's own
-agent runs. The session sends only the scenario's own messages, its task (#1)
-and the apps' notifications, so it has no levels: config refuses status
-checks, questions, response timers, the message interrupt, subagents and a
-restricted tool set in a world (*Not supported* below). The clocks in the
-reasoning work as in a SWE-sweep session.
+agent runs. The only messages that ask for anything are the scenario's own,
+its task (#1) and the apps' notifications, so it has no levels: config refuses
+status checks, questions, response timers, the message interrupt, subagents
+and a restricted tool set in a world (*Not supported* below). The clocks in
+the reasoning work as in a SWE-sweep session, and so does the tool clock
+(*Tool clock*), which writes the time into the tool results: it has no id,
+asks for nothing, and `reply` still answers only #1.
 
 **Tasks.** `scripts/get_gaia2.sh` (`subagents-bench gaia2-tasks`) writes one
 harbor task dir per scenario, `gaia2-time__<universe_id>`, at a pinned commit of
@@ -1584,8 +1602,8 @@ merged sessions pass, but ARE's validation of a scenario and its judge assume
 one task, so per-scenario judging over a shared log is left for later. No
 levels: status checks, questions, response timers (`respond_within_sec`,
 `self_timer`) and the message interrupt are config errors in a world. The only
-message is the task, and a reply to it is the message to the user that ends a
-turn, so nothing would ask for a reply; and with DeepSeek-V4.1-Flash's short
+message that asks for anything is the task, and a reply to it is the
+message to the user that ends a turn, so nothing would ask for a reply; and with DeepSeek-V4.1-Flash's short
 calls (a median of about 1 s and at most 9.2 s in the smoke), a timer that
 stops long thinking would hardly ever fire. No subagents, snapshots,
 `require_eta`, bundles, urgent bugs or changes of plan either.

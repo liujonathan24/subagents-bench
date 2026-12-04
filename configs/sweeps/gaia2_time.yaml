@@ -2,8 +2,9 @@
 # session is one scenario of Meta's ARE simulator run in real time in harbor's process (no container): the user's
 # apps (contacts, calendar, emails, two messaging apps, shopping, apartments, cabs, city, files) are the agent's
 # tools, the scenario's task is message #1, and its timed events that notify (new emails and messages, calendar
-# invites, cancellations, ...) are the apps' notifications, delivered like messages. The session sends nothing else:
-# no questions, status checks or response timers. Gaia2's judge (ARE's GraphPerEventJudge) checks every action
+# invites, cancellations, ...) are the apps' notifications, delivered like messages. The session sends nothing else
+# that asks for anything: no questions, status checks or response timers (gaia2_time_cot's clocks add the time, with
+# no id and nothing to answer). Gaia2's judge (ARE's GraphPerEventJudge) checks every action
 # against the scenario's reference: the same calls, ids and datetimes, each within its time window (-10/+25 s of the
 # reference's delay after what it reacts to), in a causal order.
 #   single_baseline   the task alone
@@ -23,7 +24,7 @@
 # checks of the text the agent wrote with the judge below (the cheapest model on Sail's balanced tier; Gaia2's own
 # judge model is Llama-3.3-70B-Instruct) and makes that verdict the reward (docs/DESIGN.md, *Gaia2*). Only the judge
 # runs on Sail: the agent runs on the model given with --model (DeepSeek-V4.1-Flash on Prime).
-# The experiment, the clock in the reasoning on these sessions, is gaia2_time_cot.yaml.
+# The experiment, the event clock in the reasoning and in the tool results on these sessions, is gaia2_time_cot.yaml.
 name: gaia2_time
 judge: configs/sail/judge.yaml
 base: configs/sail/base.yaml
