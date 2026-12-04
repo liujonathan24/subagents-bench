@@ -122,6 +122,8 @@ python -m subagents_bench.connectk.plots --jobs jobs/connectk_time jobs/connectk
 
 This makes the figures and `sessions.csv` (300 sessions). The one-budget figures use the 10-minute sessions. `budget`
 and `kinds` use all budgets. The p values are two-sided Mann-Whitney tests (normal approximation).
+`scripts/connectk_analysis/v1_analysis.py OUT JOBS...` prints the table and the tests below (`sstats.py` has the
+tests, with no scipy). `steal_sessions.py JOBS...` writes the CPU steal of each session from its `cpu.log`.
 
 | Budget | Condition | Held-out score | Share of the budget used | Session end |
 |---|---|---|---|---|
