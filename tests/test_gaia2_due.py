@@ -1,0 +1,225 @@
+"""When a Gaia2 scenario's reference actions are due (``gaia2.due``: the shadow of ARE's judge and the hurry-up's rule),
+against the reference runs (the oracle's own event log, as the agent's) of local Gaia2 tasks: the shadow's due times
+are the judge's own (its windows from its matching, after judging), also with every action 5 s late; nothing is
+hurried when every action is on time; a late action is hurried once, 5 s after it is due, and followed once done in
+its window; one done outside its window is done_off and its children stay blocked; the count gate. Three scenarios by
+default (single-turn with ENV-anchored deletes and a message, two-turn with an agent-anchored action, cross-turn
+placeholders); every one with ``SB_GAIA2_DUE_ALL=1`` (the 156 that pass the judge: a few minutes)."""
+
+from __future__ import annotations
+
+import copy
+import functools
+import os
+from pathlib import Path
+from typing import Any, Callable
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+TASKS = REPO.parent / "gaia2-time" / "tasks"  # scripts/get_gaia2.sh's default
+U27 = "universe_27_daamy9"  # 5 deletes due 2 s after their invite (33, 93, 123, 123, 185 s), the message at 240 s
+DEFAULT = (U27, "universe_22_eb0ae3", "universe_27_44qurs")
+
+pytestmark = pytest.mark.skipif(not (TASKS / f"gaia2-time__{U27}").is_dir(), reason="no local Gaia2 tasks")
+
+
+def scenarios() -> list[str]:
+    if os.environ.get("SB_GAIA2_DUE_ALL") != "1" or not TASKS.is_dir():
+        return list(DEFAULT)
+    from subagents_bench.gaia2.tasks import ORACLE_FAILS
+    names = sorted(p.name.split("__", 1)[1] for p in TASKS.glob("gaia2-time__*"))
+    return [n for n in names if f"scenario_{n}" not in ORACLE_FAILS]
+
+
+@functools.lru_cache(maxsize=None)
+def scenario_json(name: str) -> str:
+    pytest.importorskip("are.simulation")
+    from subagents_bench.gaia2.tasks import load_scenario_json
+    return load_scenario_json(TASKS / f"gaia2-time__{name}")
+
+
+def prepared(name: str) -> tuple[Any, Any]:
+    """(scenario, hard judge) as the session prepares them."""
+    from subagents_bench.gaia2.tasks import use_local_filesystem
+    from subagents_bench.gaia2.world import MAX_DURATION_SEC, hard_judge_config, load_scenario, prepare
+    use_local_filesystem(TASKS / f"gaia2-time__{name}")
+    sc = load_scenario(scenario_json(name))
+    judge, _ = prepare(sc, hard_judge_config(), MAX_DURATION_SEC)
+    return sc, judge
+
+
+@functools.lru_cache(maxsize=None)
+def shadow_judge(name: str) -> tuple[Any, Any]:
+    """One prepared (scenario, judge) per scenario for the shadow, which only reads its judge."""
+    return prepared(name)
+
+
+def oracle_log(sc: Any, late: dict[str, float] | None = None, shift: float = 0.0,
+               edit: Callable[[Any], Any] | None = None) -> list[Any]:
+    """The reference run's events as the agent's log: every agent action ``shift`` s later, the ones named in
+    ``late`` (oracle id prefix -> seconds) that much later, and ``edit`` applied to each agent action (None drops
+    it)."""
+    from are.simulation.types import EventType
+    out = []
+    for e in sc.oracle_run_event_log:
+        if e.event_type == EventType.VALIDATION:
+            continue
+        e = copy.copy(e)
+        if e.event_type == EventType.AGENT:
+            e.event_time += shift + next((d for k, d in (late or {}).items() if e.event_id.startswith(k)), 0.0)
+            if edit is not None:
+                e = edit(e)
+                if e is None:
+                    continue
+        out.append(e)
+    return sorted(out, key=lambda e: e.event_time)
+
+
+def exact_dues(name: str, log: list[Any]) -> tuple[bool, dict[str, float | None]]:
+    """(the hard judge's success, each agent action's due from the judge's own matching after judging ``log``; None
+    where a parent is unmatched: the judge never reached it)."""
+    from are.simulation.environment import Environment
+    from are.simulation.types import EventLog
+    from subagents_bench.gaia2.due import START, reference
+    from subagents_bench.gaia2.world import verdict
+    sc, judge = prepared(name)
+    env = Environment()
+    env.event_log = EventLog.from_list_view(log)
+    ok = verdict(sc, judge, env, lambda w: w, "hard", None)["success"]
+    st, out = judge.state, {}
+    for rows in reference(judge):
+        for r in rows:
+            if r.kind != "AGENT":
+                continue
+            ts = [st.scenario_start_time if p is START else
+                  st.agent_events[st.oracle_id_to_agent_idx[p]].event_time if p in st.oracle_id_to_agent_idx else None
+                  for p in r.argmax]
+            out[r.oracle_id] = None if None in ts else max(ts) + r.rel
+    return ok, out
+
+
+def replay(judge: Any, log: list[Any], step: float = 0.5, tail: float = 40.0) -> tuple[Any, list[tuple[str, float]]]:
+    """The hurry-up stepped through the session's world time as if the agent waited throughout: (the rule, its
+    hurries as (oracle id, seconds after the start))."""
+    from subagents_bench.gaia2.due import HurryUp
+    t0 = float(judge.state.scenario_start_time)
+    now = [t0]
+    hurry = HurryUp(judge, lambda: [e for e in log if e.event_time <= now[0]], lambda: now[0])
+    fires = []
+    while now[0] <= max(e.event_time for e in log) + tail:
+        fires += [(h["oracle_id"], h["hurried_sec"]) for h in hurry.take()]
+        now[0] += step
+    return hurry, fires
+
+
+def final(judge: Any, log: list[Any]) -> dict[str, Any]:
+    """Every agent action's :class:`Due` at the end of its turn."""
+    from subagents_bench.gaia2.due import DueShadow
+    shadow = DueShadow(judge)
+    out = {}
+    for k in range(len(shadow.ref)):
+        out.update(shadow.state(log, turn=k)[3])
+    return out
+
+
+def oracle_id(judge: Any, prefix: str) -> str:
+    from subagents_bench.gaia2.due import reference
+    return next(r.oracle_id for rows in reference(judge) for r in rows if r.oracle_id.startswith(prefix))
+
+
+@pytest.mark.parametrize("name", scenarios())
+def test_due_is_the_judges_on_the_reference_run(name):
+    """On the reference run (and, single-turn, with every action 5 s late: agent-anchored windows move with it) the
+    shadow's due time is the judge's own for every time-checked action, every action is matched by the end of its
+    turn, nothing is hurried (each is done by its due time + 5 s), and the judge's oracle events are untouched."""
+    sc, judge = shadow_judge(name)
+    held = [(e, dict(getattr(e.action, "resolved_args", None) or {})) for evs in judge.state.turn_to_oracle_events
+            for e in evs if e.action is not None]
+    for shift in (0.0, 5.0) if sc.nb_turns == 1 else (0.0,):
+        log = oracle_log(sc, shift=shift)
+        ok, exact = exact_dues(name, log)
+        assert ok, f"the reference run fails the judge (shift {shift})"
+        got = final(judge, log)
+        assert set(got) == set(exact)
+        for oid, d in got.items():
+            assert d.status == "matched", (oid, d)
+            if d.checked:
+                assert d.due == pytest.approx(exact[oid], abs=1e-6), (oid, d)
+        _, fires = replay(judge, log)
+        assert fires == []
+    assert all(dict(getattr(e.action, "resolved_args", None) or {}) == r for e, r in held)
+
+
+def test_a_late_action_is_hurried_once_and_followed():
+    """The first delete done 10 s after it is due (in its window): hurried once, 5 s after its due time, and followed;
+    nothing else is hurried."""
+    sc, judge = shadow_judge(U27)
+    first = oracle_id(judge, "OracleEvent-AGENT-b1")
+    log = oracle_log(sc, late={first: 10.0})
+    hurry, fires = replay(judge, log)
+    assert fires == [(first, 38.0)]
+    [h] = hurry.outcomes(list(hurry.fired.values()))
+    assert (h["due_sec"], h["anchor"], h["rel_sec"], h["status"], h["agent_sec"], h["followed"]) == (
+        33.0, "ENV", 2.0, "matched", 43.0, True)
+    assert exact_dues(U27, log)[0]
+
+
+def test_an_action_done_off_window_is_never_matched_and_its_children_stay_blocked():
+    """The first delete done 40 s after it is due (past its window): hurried at +5 s, then done_off, not followed;
+    the message to the user, whose parents it is among, stays blocked (the judge never reaches it) and is never
+    hurried, though it is done on time."""
+    sc, judge = shadow_judge(U27)
+    first, message = oracle_id(judge, "OracleEvent-AGENT-b1"), oracle_id(judge, "OracleEvent-AGENT-ac")
+    log = oracle_log(sc, late={first: 40.0})
+    hurry, fires = replay(judge, log)
+    assert fires == [(first, 38.0)]
+    [h] = hurry.outcomes(list(hurry.fired.values()))
+    assert (h["status"], h["agent_sec"], h["followed"]) == ("done_off", 73.0, False)
+    end = final(judge, log)
+    assert end[message].status == "blocked" and end[message].due is None
+    assert not exact_dues(U27, log)[0]
+
+
+def test_count_gate():
+    """The last delete (due 185 s) made with a wrong event id: the action is not done, but the agent has made as many
+    deletes as the reference has, so it is not hurried; without that delete it is, at 190 s."""
+    sc, judge = shadow_judge(U27)
+    last = oracle_id(judge, "OracleEvent-AGENT-e2")
+
+    def wrong_id(e: Any) -> Any:
+        if e.event_id != last:
+            return e
+        e.action = copy.copy(e.action)
+        e.action.args = {**e.action.args, "event_id": "not-an-event"}
+        e.action.resolved_args = {**(e.action.resolved_args or {}), "event_id": "not-an-event"}
+        return e
+
+    log = oracle_log(sc, edit=wrong_id)
+    assert final(judge, log)[last].status == "pending"
+    assert replay(judge, log)[1] == []
+    dropped = oracle_log(sc, edit=lambda e: None if e.event_id == last else e)
+    assert replay(judge, dropped)[1] == [(last, 190.0)]
+
+
+def test_a_failing_shadow_stops_the_hurry_up_not_the_session():
+    from subagents_bench.gaia2.due import HurryUp
+    _, judge = shadow_judge(U27)
+
+    def gone() -> list:
+        raise RuntimeError("the event log is gone")
+
+    hurry = HurryUp(judge, gone, lambda: judge.state.scenario_start_time + 40.0)
+    assert hurry.take() == [] and not hurry.pending() and hurry.next_at() is None
+    assert hurry.error == "RuntimeError: the event log is gone"
+
+
+def test_the_message_to_the_user_is_due_after_its_writes():
+    """The message to the user (due 19 s after the last invite, at 240 s) never sent: hurried at 245 s; with a delete
+    missing as well, it is never due (blocked) and only the delete is hurried."""
+    sc, judge = shadow_judge(U27)
+    message, first = oracle_id(judge, "OracleEvent-AGENT-ac"), oracle_id(judge, "OracleEvent-AGENT-b1")
+    no_message = oracle_log(sc, edit=lambda e: None if e.event_id == message else e)
+    assert replay(judge, no_message)[1] == [(message, 245.0)]
+    neither = oracle_log(sc, edit=lambda e: None if e.event_id in (message, first) else e)
+    assert replay(judge, neither)[1] == [(first, 38.0)]

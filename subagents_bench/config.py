@@ -183,6 +183,14 @@ class InteractiveConfig:
     time_interrupt_every_sec: float | None = None
     time_interrupt_max_in_row: int = 5
     # One time channel per condition: cot_clock, tool_clock and time_interrupt_every_sec exclude each other.
+    # hurry_when_due (docs/DESIGN.md, *Hurry-up*; a Gaia2 world only): while the agent waits (the wait tool, or the
+    # wait after a reply without a tool call), a time-checked action of the scenario's reference that is due and not
+    # done yet ends the wait, and the harness sends "Hurry up: do now whatever is due." as a user message (no id), from
+    # 5 s to 20 s after the action is due (the judge's window closes at +25 s), once per action, and never once the
+    # agent has made as many writes of its tool in the turn as the reference has. A diagnostic that uses the
+    # reference's timing on purpose. An action whose hurry may still come keeps an untimed wait from ending the
+    # session idle, as a pending response timer does.
+    hurry_when_due: bool = False
     # The world the agent acts in (docs/DESIGN.md, *Gaia2*): null, the task's container (SWE-sweep); gaia2, a Gaia2
     # scenario run in real time in this process (subagents_bench.gaia2), whose apps' tools replace the container's.
     # A Gaia2 session is one agent alone (topology single) with every app tool, and its only messages that ask for
@@ -190,7 +198,7 @@ class InteractiveConfig:
     # it), and the apps' notifications (new emails, messages, ...), delivered like messages; ``notifications`` is ARE's
     # verbosity (medium: Gaia2's default). No questions, status checks, response timers or message interrupts. The
     # clocks (cot_clock, tool_clock, time_interrupt_every_sec) may add the time, which asks for nothing (no id, no
-    # reply).
+    # reply), and hurry_when_due its hurry-up, which asks for what the scenario already asks for (no id, no reply).
     world: str | None = None
     notifications: str = "medium"
     # apps_clock (docs/DESIGN.md, *Gaia2*): false leaves the apps' clock, SystemApp__get_current_time, out of a Gaia2
@@ -377,6 +385,11 @@ def _check_interactive(cfg: ExperimentConfig) -> None:
     _check_cot_clock(i)
     _check_time_channels(i)
     _check_world(i)
+    if not isinstance(i.hurry_when_due, bool):
+        raise ConfigError(f"interactive.hurry_when_due: expected true or false, got {i.hurry_when_due!r}")
+    if i.hurry_when_due and i.world != "gaia2":
+        raise ConfigError("interactive.hurry_when_due: it hurries the actions of a Gaia2 scenario's reference: set "
+                          "world: gaia2")
     if i.world is not None and cfg.topology != "single":
         raise ConfigError("interactive.world: a Gaia2 session is one agent alone with every app tool: set topology: "
                           "single")
@@ -421,7 +434,8 @@ def _check_world(i: InteractiveConfig) -> None:
     """A Gaia2 world has no repository (no snapshots, bugs to estimate or fix, bundles, urgency or changes of plan),
     and its session's only messages that ask for anything are the scenario's own (no questions, status checks, timers
     or message interrupts). The time the clocks write (``cot_clock``, ``tool_clock``, ``time_interrupt_every_sec``) is
-    allowed: it has no id, asks for no reply and is not a message of the scenario's user."""
+    allowed: it has no id, asks for no reply and is not a message of the scenario's user; so is the hurry-up
+    (``hurry_when_due``), which asks only for what the scenario already asks for."""
     if i.world is not None and i.world not in WORLDS:
         raise ConfigError(f"interactive.world: {i.world!r} is not null or one of {', '.join(WORLDS)}")
     if i.notifications not in NOTIFICATION_LEVELS:

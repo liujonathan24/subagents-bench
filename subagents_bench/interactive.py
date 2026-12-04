@@ -50,6 +50,12 @@ line and closes with its "ended" line (``_result_text``). The tools and everythi
 goes as a user message every X seconds: a call still reasoning is stopped at a line end and its reasoning kept
 (``TimeStop``, ``_on_interrupted``), a wait ends (``_wait``), and the next delivery sends "[3:12 elapsed]"
 (``_deliver``).
+
+With ``interactive.hurry_when_due`` (docs/DESIGN.md, *Hurry-up*; a Gaia2 world, :mod:`subagents_bench.gaia2.due`) a
+wait ends once an action of the scenario's reference is due and not done (from 5 s to 20 s after its due time, once per
+action, while the agent has made fewer writes of its tool in the turn than the reference), and the next delivery sends
+"Hurry up: do now whatever is due." (``_wait``, ``_deliver``); an action whose hurry may still come keeps an untimed
+wait from ending the session idle.
 """
 
 from __future__ import annotations
@@ -72,10 +78,10 @@ from .hints import Hint, answered_by_text
 from .llm import (BillingError, CallCancel, CallInterrupted, ChatClient, LLMError, LLMResponse, Message, ToolCall,
                   ToolResult, ToolSpec)
 from .orchestrator import SPAWN_SPEC, Orchestrator
-from .prompts import (COT_EVENT, FIRST_HINT, NOTIFICATION_EVENT, REPORT_EVENT, REPORTED_SCOPE, UNKNOWN_TOOL, USER_EVENT,
-                      WAIT_RESULT, clock, cot_clock_note, cot_events_note, cot_stamp, gaia2_interactive_prompt,
-                      gaia2_request_text, interactive_note, interactive_prompt, partial_turn, request_text,
-                      time_channel_note, timer_event)
+from .prompts import (COT_EVENT, FIRST_HINT, HURRY_UP, NOTIFICATION_EVENT, REPORT_EVENT, REPORTED_SCOPE, UNKNOWN_TOOL,
+                      USER_EVENT, WAIT_RESULT, clock, cot_clock_note, cot_events_note, cot_stamp,
+                      gaia2_interactive_prompt, gaia2_request_text, interactive_note, interactive_prompt, partial_turn,
+                      request_text, time_channel_note, timer_event)
 from .records import EpisodeRecorder
 from .snapshots import Snapshotter
 from .subagent import Dispatch, DispatchResult, Runtime, new_dispatch, run_dispatch
@@ -222,6 +228,11 @@ class InteractiveOrchestrator(Orchestrator):
         self._t_stop: float | None = None  # when the last time interrupt stopped its call
         self._time_sent: tuple[str, int] | None = None  # the time message this step delivered, and its ticks
         self.n_time_wait_ends = 0  # waits a tick ended
+        # the hurry-up (hurry_when_due): the world's rule, set once the world starts
+        self.hurry: Any = None
+        self._hurry_taken: list[dict[str, Any]] = []  # actions a wait hurried, sent with the next delivery
+        self._hurry_sent: list[dict[str, Any]] = []  # the hurried actions this step's delivery sent
+        self.hurry_ups: list[dict[str, Any]] = []  # every hurried action (episode.json hurry_ups)
 
     # -- the session -------------------------------------------------------------------------
 
@@ -234,6 +245,8 @@ class InteractiveOrchestrator(Orchestrator):
             self.env.start()
             self.t0 = self.env.wall(self.env.start_time)
             self.rec.update(gaia2=self.env.info())
+            if self.icfg.hurry_when_due:
+                self.hurry = self.env.hurry_up()
         timer = threading.Timer(self.icfg.wall_clock_sec, self._on_deadline)
         timer.daemon = True
         try:
@@ -432,14 +445,19 @@ class InteractiveOrchestrator(Orchestrator):
 
     def _step_fields(self) -> dict[str, Any]:
         """The time channel's steps.jsonl fields: the tool clock's lines written into the step's tool results; the
-        time interrupt's message delivered before the step's call and the ticks it stood for."""
-        if self.time_channel is None:
-            return {}
+        time interrupt's message delivered before the step's call and the ticks it stood for; the hurry-up delivered
+        before it and the reference actions it was for."""
+        fields: dict[str, Any] = {}
+        if self.hurry is not None:
+            hurried, self._hurry_sent = self._hurry_sent, []
+            fields.update(hurry_message=HURRY_UP if hurried else None, hurry_ids=[h["oracle_id"] for h in hurried])
         if self.time_channel == "tool_event":
             n, self._step_tool_lines = self._step_tool_lines, 0
-            return {"n_tool_time_lines": n}
-        sent, self._time_sent = self._time_sent, None
-        return {"time_message": sent[0] if sent else None, "n_ticks": sent[1] if sent else 0}
+            fields["n_tool_time_lines"] = n
+        elif self.time_channel == "msg_interval":
+            sent, self._time_sent = self._time_sent, None
+            fields.update(time_message=sent[0] if sent else None, n_ticks=sent[1] if sent else 0)
+        return fields
 
     def _call_clock(self) -> Any:
         """The clock for this step's call: with the event clock, the events since the last call (in time order,
@@ -519,11 +537,36 @@ class InteractiveOrchestrator(Orchestrator):
         self.rec.update(n_elided_results=self.n_elided)
         if self.time_channel == "msg_interval":
             self.rec.update(n_time_wait_ends=self.n_time_wait_ends)
+        if self.hurry is not None:
+            self._finish_hurry()
+
+    def _finish_hurry(self) -> None:
+        """The hurry-up's episode fields (docs/DATA.md): every hurried action (one a wait hurried but the session ended
+        before its delivery has ``step`` None), with whether the agent then did it in its window (``followed``), read
+        from the world's final event log."""
+        for h in self._hurry_taken:
+            h.update(step=None, t_delivered=None)
+        self.hurry_ups += self._hurry_taken
+        self._hurry_taken = []
+        error = getattr(self.hurry, "error", None)  # the rule stopped during the session
+        try:
+            self.hurry.outcomes(self.hurry_ups)
+        except Exception as e:  # noqa: BLE001 - the counts are a diagnostic: the session's records stand
+            error = error or f"{type(e).__name__}: {e}"[:500]
+        sent = [h for h in self.hurry_ups if h.get("step") is not None]
+        self.rec.update(hurry_ups=[{k: v for k, v in h.items() if k != "t_world"} for h in self.hurry_ups],
+                        n_hurry_messages=len({h["step"] for h in sent}), n_hurry_ups=len(sent),
+                        n_hurry_followed=sum(bool(h.get("followed")) for h in sent), hurry_error=error)
 
     def _nothing_left(self) -> bool:
         with self.cv:
             return self.next_hint >= len(self.hints) and not self.live and not self.done and not self._timer_pending() \
-                and not self._world_pending()
+                and not self._world_pending() and not self._hurry_pending()
+
+    def _hurry_pending(self) -> bool:
+        """An action of the scenario's reference may still be hurried (``hurry_when_due``): the session is not idle,
+        as with a pending response timer."""
+        return self.hurry is not None and self.hurry.pending()
 
     # -- response timers ---------------------------------------------------------------------
 
@@ -651,7 +694,8 @@ class InteractiveOrchestrator(Orchestrator):
         notes = self.env.notes_after(self.n_notes) if self.world is not None else []
         self.n_notes += len(notes)
         ticks = self.ticks.take(now) if self.ticks is not None else 0
-        if not hints and not done and not fired and not notes and not ticks:
+        hurried, self._hurry_taken = self._hurry_taken, []
+        if not hints and not done and not fired and not notes and not ticks and not hurried:
             return
         parts: list[tuple[float, str]] = [
             (t.t_fire, timer_event(t.source, t.t_fire - self.t0, t.t_set - self.t0, t.msg_id)) for t in fired]
@@ -675,11 +719,18 @@ class InteractiveOrchestrator(Orchestrator):
             stamp = self._stamp(now)
             self._time_sent = (stamp, ticks)
             text = f"{text}\n\n{stamp}" if text else stamp
+        if hurried:  # the hurry-up, last: once, for every action a wait hurried
+            for h in hurried:
+                h.update(step=step, t_delivered=now)
+            self._hurry_sent = hurried
+            self.hurry_ups += hurried
+            text = f"{text}\n\n{HURRY_UP}" if text else HURRY_UP
         if self._events is not None:  # the event clock: each delivery at its delivery time, in the text's order
             labels = [(t.t_fire, COT_EVENT["timer"]) for t in fired] + \
                 [(self.t0 + h.t_offset, self._message_label(h)) for h in hints] + \
                 [(n.t, COT_EVENT["notification"]) for n in notes] + \
-                [(t_end, COT_EVENT["report"].format(agent=self._agent_label(d.agent_id))) for d, _, t_end in done]
+                [(t_end, COT_EVENT["report"].format(agent=self._agent_label(d.agent_id))) for d, _, t_end in done] + \
+                [(now, COT_EVENT["message_no_id"])] * bool(hurried)
             for _, label in sorted(labels, key=lambda x: x[0]):
                 self._event(now, label)
         if self.messages and self.messages[-1].role == "user":  # keep user/assistant turns alternating
@@ -762,7 +813,9 @@ class InteractiveOrchestrator(Orchestrator):
         turn) also returns ``idle`` when, with ``end_when_idle``, the session has nothing left. A timed
         wait runs its course: the agent may be waiting on its own background commands. With the time
         interrupt a due tick ends it (``time``), but only once the session is not idle: the time asks for
-        nothing, so it never keeps a session going. Raises AgentStopped on a stop (the deadline)."""
+        nothing, so it never keeps a session going. With the hurry-up an action of the reference due and not done ends
+        it (``hurry``), and one whose hurry may still come keeps it from ending idle. Raises AgentStopped on a stop (the
+        deadline)."""
         t_end = None if timeout is None else time.time() + max(0.0, timeout)
         with self.cv:
             while True:
@@ -773,8 +826,13 @@ class InteractiveOrchestrator(Orchestrator):
                     return "event"
                 left = self.hints[self.next_hint:]
                 if timeout is None and not left and not self.live and self.icfg.end_when_idle \
-                        and not self._timer_pending() and not self._world_pending():
+                        and not self._timer_pending() and not self._world_pending() and not self._hurry_pending():
                     return "idle"
+                if self.hurry is not None:
+                    hurried = self.hurry.take()
+                    if hurried:
+                        self._hurry_taken += hurried
+                        return "hurry"
                 if self.ticks is not None and self.ticks.due(now):  # the time interrupt ends a wait, never idleness
                     return "time"
                 if t_end is not None and now >= t_end:
@@ -782,6 +840,9 @@ class InteractiveOrchestrator(Orchestrator):
                 waits = [POLL_SEC]
                 if self.ticks is not None:
                     waits.append(self.ticks.next_at() - now)
+                t_hurry = self.hurry.next_at() if self.hurry is not None else None
+                if t_hurry is not None:  # world time: the world's clock runs with the wall clock
+                    waits.append(t_hurry - self.hurry.now())
                 if left:
                     waits.append(self.t0 + left[0].t_offset - now)
                 t_fire = self.timers.next_fire() if self.timers is not None else None

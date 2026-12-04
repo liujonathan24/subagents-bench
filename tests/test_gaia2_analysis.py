@@ -238,6 +238,19 @@ def test_session_without_a_verdict_or_with_unmatched_entries(tmp_path):
     assert (c["n"], c["n_valid"], c["n_judged"]) == (1, 0, 0) and math.isnan(c["success_rate"])
 
 
+def test_hurry_up_counts_per_session(jobs):
+    """A session with the hurry-up (gaia2_time_timer's single_wait_cap) has its counts from episode.json; one without
+    has none."""
+    d = solved_session(jobs, cond="single_wait_cap")
+    ep = json.loads((d / "agent" / "episode.json").read_text())
+    ep.update(n_hurry_messages=2, n_hurry_ups=3, n_hurry_followed=1)
+    (d / "agent" / "episode.json").write_text(json.dumps(ep))
+    rows = by_condition(gaia2_rows(load_trials(jobs)))
+    h, a = rows["single_wait_cap"], rows["single_baseline"]
+    assert (h["n_hurry_messages"], h["n_hurry_ups"], h["n_hurry_followed"]) == (2, 3, 1)
+    assert all(pd.isna(a[k]) for k in ("n_hurry_messages", "n_hurry_ups", "n_hurry_followed"))
+
+
 def test_build_tables_and_the_cli_write_the_gaia2_tables(jobs, tmp_path):
     tables = build_tables(load_trials(jobs), PRICES)
     assert set(tables["gaia2"]["condition"]) == {"single_baseline", CLOCK}

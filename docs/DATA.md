@@ -128,6 +128,7 @@ still unwinding after harbor's cancel) are dropped.
 | `finished` | `finish` was called |
 | `interrupted` | the step's LLM call was interrupted (`interactive.interrupt`, or a response timer): no reply, no tools; the next step delivers the message (or "Respond now.") and calls again |
 | `n_tool_time_lines` | steps with the tool clock only (docs/DESIGN.md, *Tool clock*): the time lines written into the step's tool results (two per result); absent for other steps |
+| `hurry_message`, `hurry_ids` | steps with the hurry-up only (`interactive.hurry_when_due`; docs/DESIGN.md, *Hurry-up*): the hurry-up delivered before the step's call ("Hurry up: do now whatever is due.", the last paragraph of that user message; null for none) and the oracle ids of the reference actions it was for ([] for none); absent for other steps |
 | `time_message`, `n_ticks` | steps with the time interrupt only (docs/DESIGN.md, *Time interrupt*): the time message delivered before the step's call (`[3:12 elapsed]`, the last paragraph of that user message; null for none) and the ticks it stood for (more than 1 when ticks came while nothing could take them); absent for other steps. After a stop the transcript has an assistant message with `content` "" and the reasoning kept up to the cut (its `call_id` the stopped call) |
 
 ### `spawns.jsonl`: one `spawn_subagents` call
@@ -400,6 +401,8 @@ Interactive episodes add:
 | `n_elided_results` | older tool outputs, subagent reports, turns kept from timer interrupts and reasoning replaced or dropped to stay within `max_context_chars` |
 | `end_kill` | `{ok, n_killed, error}` of killing the commands left running when the session ended (harbor runs only) |
 | `gaia2` | a Gaia2 session: `{scenario_id, world_start, nb_turns, n_env_events, n_oracle_events, n_read_tools, n_write_tools, verbosity}` |
+| `hurry_ups` | episodes with the hurry-up only (`interactive.hurry_when_due`; docs/DESIGN.md, *Hurry-up*): one entry per reference action hurried, in order: `oracle_id`, `tool`, `turn`, `rel_sec` (its reference delay after its anchor), `anchor` (`ENV`, `USER`, `AGENT` or `start`: what its due time counts from), `due_sec` and `hurried_sec` (world seconds after the session's start: when it was due, and when a wait hurried it), `step` and `t_delivered` (the step whose delivery sent it and its unix time; null when the session ended first), and, from the shadow over the final event log, `status` (`matched`: done in its window, `done_off`: done outside it, `pending`, `blocked`), `agent_sec` (that write's world seconds) and `followed` (matched at or after the hurry); absent for other episodes |
+| `n_hurry_messages`, `n_hurry_ups`, `n_hurry_followed`, `hurry_error` | the hurry-ups delivered (messages), the reference actions they were for, those the agent then did in their window (`followed`), and why the rule stopped during the session or its outcomes could not be read (null: neither); absent for other episodes |
 | `gaia2_env` | a Gaia2 session: the ARE settings of the environment it ran with (`DEMO_FS_PATH`, `HF_HUB_OFFLINE` when set) |
 | `gaia2_success_hard` | a Gaia2 session: the session's hard verdict (`gaia2_verdict.json`'s `success` as written then) |
 
@@ -799,7 +802,8 @@ sessions stratified by task (2000 resamples).
 ### `gaia2.csv` and `gaia2_conditions.csv`: Gaia2 sessions (only when the jobs have one)
 
 One row per Gaia2 session (`gaia2.csv`: its verdict, the judge's matches, the
-first reply to the task, the notifications and their delivery delay) and per
+first reply to the task, the notifications and their delivery delay, and with
+the hurry-up its counts: `n_hurry_messages`, `n_hurry_ups`, `n_hurry_followed`) and per
 (sweep, condition) over the valid ones (`gaia2_conditions.csv`: the success
 rate with its Wilson interval, hard and newest, and the medians). Columns:
 `subagents_bench/analysis/gaia2.py`'s module docstring. The other tables read a

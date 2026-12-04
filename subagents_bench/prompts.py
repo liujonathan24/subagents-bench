@@ -654,6 +654,9 @@ asks for), and only then: not to acknowledge the request or to report progress.
 """
 GAIA2_REQUEST = "Request #{id}: {text}"
 NOTIFICATION_EVENT = "[{at} elapsed] Notification from the apps:\n{text}"
+# The hurry-up (interactive.hurry_when_due): a user message with no id, sent while the agent waits once an action of the
+# scenario's reference is due and not done (docs/DESIGN.md, *Hurry-up*)
+HURRY_UP = "Hurry up: do now whatever is due."
 
 
 def gaia2_interactive_prompt(cfg: ExperimentConfig) -> str:

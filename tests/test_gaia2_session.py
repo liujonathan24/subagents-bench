@@ -25,7 +25,7 @@ from subagents_bench.gaia2.world import Note
 from subagents_bench.harness.gaia2 import session_hints
 from subagents_bench.interactive import GAIA2_REPLY_SPEC, GAIA2_WAIT_SPEC, InteractiveOrchestrator
 from subagents_bench.llm import ToolSpec
-from subagents_bench.prompts import (GAIA2_APPS_CLOCK, cot_events_note, cot_stamp, gaia2_interactive_prompt,
+from subagents_bench.prompts import (GAIA2_APPS_CLOCK, HURRY_UP, cot_events_note, cot_stamp, gaia2_interactive_prompt,
                                      gaia2_request_text, time_channel_note)
 from subagents_bench.records import EpisodeRecorder
 from subagents_bench.tools import ToolOutput
@@ -499,6 +499,123 @@ def test_time_interrupt_stops_at_most_max_in_row_calls_in_a_row(tmp_path):
     assert r["episode"]["n_time_chains_capped"] >= 1
 
 
+# -- the hurry-up ----------------------------------------------------------------------------------
+
+
+class FakeHurry:
+    """:class:`~subagents_bench.gaia2.due.HurryUp`'s interface over a :class:`HurryWorld`: one time-checked action of
+    the reference, ``Calendar__accept``, due ``due`` s after the start and hurried from ``grace`` to ``until`` s after
+    that unless the agent has made it."""
+
+    def __init__(self, world: "HurryWorld", due: float, grace: float, until: float):
+        self.world, self.start = world, world.start_time
+        self.due, self.grace, self.until = world.start_time + due, grace, until
+        self.fired: dict[str, dict] = {}
+
+    def now(self) -> float:
+        return time.time() - self.world.offset
+
+    def _open(self) -> bool:
+        return "o1" not in self.fired and "Calendar__accept" not in self.world.made
+
+    def take(self) -> list[dict]:
+        now = self.now()
+        if not (self._open() and self.due + self.grace <= now < self.due + self.until):
+            return []
+        self.fired["o1"] = {"oracle_id": "o1", "tool": "Calendar__accept", "turn": 0, "rel_sec": 2.0, "anchor": "ENV",
+                            "due_sec": self.due - self.start, "hurried_sec": now - self.start, "t_world": now}
+        return [self.fired["o1"]]
+
+    def next_at(self) -> float | None:
+        return self.due + self.grace if self._open() and self.now() < self.due + self.grace else None
+
+    def pending(self) -> bool:
+        return self._open() and self.now() < self.due + self.until
+
+    def outcomes(self, records: list[dict]) -> list[dict]:
+        t = self.world.made.get("Calendar__accept")
+        for r in records:
+            r.update(status="matched" if t is not None else "pending",
+                     agent_sec=None if t is None else t - self.start,
+                     followed=t is not None and r["t_world"] <= t <= self.due + 25)
+        return records
+
+
+class HurryWorld(FakeWorld):
+    """A stand-in world with the hurry-up's rule (:meth:`hurry_up`) and the world time of each write made."""
+
+    def __init__(self, due: float, grace: float = 0.3, until: float = 1.0, **kw: Any):
+        super().__init__(**kw)
+        self.made: dict[str, float] = {}
+        self.hurry_args = (due, grace, until)
+        self.hurry: FakeHurry | None = None
+
+    def run(self, name, args):
+        out = super().run(name, args)
+        self.made.setdefault(name, time.time() - self.offset)
+        return out
+
+    def hurry_up(self) -> FakeHurry:
+        self.hurry = FakeHurry(self, *self.hurry_args)
+        return self.hurry
+
+
+def test_hurry_up_ends_a_wait_keeps_the_session_open_and_is_followed(tmp_path):
+    """Nothing left in the world, so the agent's untimed wait would end the session idle at once; the action due at
+    0.4 s keeps it open, the wait ends at 0.7 s (due + grace), the next delivery is the hurry-up alone (a user message
+    with no id), the agent makes the action, and the session ends idle; the records give the hurry and that it was
+    followed."""
+    cfg = gaia2_config(wall_clock_sec=4.0, hurry_when_due=True)
+
+    def orch(system, messages, tools):
+        if messages[-1].role == "user" and messages[-1].content == HURRY_UP:
+            return Reply(tool_calls=[tc("Calendar__accept", id="e1")])
+        return Reply(text="Waiting for the invites.")
+
+    world = HurryWorld(due=0.4, notes_at=())
+    exit_reason, r, f, world, _ = run_session(tmp_path, cfg, {ORCH: orch}, world)
+    assert exit_reason == "idle" and "Calendar__accept" in world.made
+    reqs = f[ORCH].requests
+    assert [m.content for m in reqs[1]["messages"] if m.role == "user"][-1] == HURRY_UP
+    assert sum(HURRY_UP in (m.content or "") for m in reqs[-1]["messages"]) == 1
+    assert HURRY_UP not in reqs[0]["system"]  # no paragraph about it: the system prompt is the baseline's
+    waits = [x for x in r["tools"] if x["name"] == "wait"]
+    assert waits[0]["arguments"] == {"implicit": True}
+    assert 0.6 <= waits[0]["t_end"] - r["episode"]["session_t0"] < 1.4  # ended at due + grace, not idle at once
+    steps = r["steps"]
+    assert [s_["hurry_message"] for s_ in steps][:2] == [None, HURRY_UP] and steps[1]["hurry_ids"] == ["o1"]
+    ep = r["episode"]
+    assert (ep["n_hurry_messages"], ep["n_hurry_ups"], ep["n_hurry_followed"], ep["hurry_error"]) == (1, 1, 1, None)
+    [h] = ep["hurry_ups"]
+    assert (h["oracle_id"], h["step"], h["followed"], h["status"]) == ("o1", 2, True, "matched")
+    assert 0.6 <= h["hurried_sec"] < 1.0 and h["due_sec"] == pytest.approx(0.4)
+    assert h["t_delivered"] >= waits[0]["t_end"]
+    assert "t_world" not in h
+    assert [m["kind"] for m in r["inbox"]] == ["hint"]  # the hurry-up is no message of the scenario's
+
+
+def test_hurry_up_comes_only_while_the_agent_waits(tmp_path):
+    """The agent's call runs through the action's whole hurry window (0.2 to 0.6 s): no hurry-up, then and after;
+    with nothing left the session ends idle."""
+    cfg = gaia2_config(wall_clock_sec=3.0, hurry_when_due=True)
+    script = [Reply(latency=0.9, tool_calls=[tc("Calendar__get_events")]), Reply(text="Done.")]
+    world = HurryWorld(due=0.1, grace=0.1, until=0.5, notes_at=())
+    exit_reason, r, f, world, _ = run_session(tmp_path, cfg, {ORCH: script}, world)
+    assert exit_reason == "idle" and world.hurry.fired == {}
+    assert not any(HURRY_UP in (m.content or "") for q in f[ORCH].requests for m in q["messages"])
+    ep = r["episode"]
+    assert (ep["n_hurry_messages"], ep["n_hurry_ups"], ep["n_hurry_followed"], ep["hurry_ups"]) == (0, 0, 0, [])
+    assert all(s_["hurry_message"] is None and s_["hurry_ids"] == [] for s_ in r["steps"])
+
+
+def test_hurry_up_config():
+    assert gaia2_config(hurry_when_due=True).interactive.hurry_when_due
+    with pytest.raises(ConfigError, match="hurry_when_due: it hurries the actions of a Gaia2 scenario's reference"):
+        make_config(topology="single", interactive={"replies": True, "hurry_when_due": True})
+    with pytest.raises(ConfigError, match="hurry_when_due: expected true or false"):
+        gaia2_config(hurry_when_due="yes")
+
+
 def test_time_interrupt_config():
     assert time_channel(interrupt_config(30).interactive) == "msg_interval"
     with pytest.raises(ConfigError, match="tool_clock and time_interrupt_every_sec"):
@@ -571,7 +688,15 @@ def test_gaia2_specs_and_harbor_command():
             assert setting_level(c) == (setting_level(c)[0], "L0") and clock_of(c)[0] == "single_noclock"
             assert clock_of(c)[1:] == ((None, None) if c == "single_noclock_baseline" else clock_of(
                 "single_baseline" + c.removeprefix("single_noclock_baseline"))[1:])
-    assert not (REPO / "configs/sweeps/gaia2_time_timer.yaml").exists()
+    for name, n_tasks in (("gaia2_time_timer", 156), ("gaia2_time_timer_smoke", 2)):  # the hurry-up
+        spec = sweep.load_spec(REPO / f"configs/sweeps/{name}.yaml")
+        assert len(spec.tasks) == n_tasks and spec.judge == s.judge
+        assert {c: cfg.interactive.hurry_when_due for c, cfg in spec.configs.items()} == {
+            "single_baseline": False, "single_wait_cap": True}
+        for cfg in spec.configs.values():
+            i = cfg.interactive
+            assert cfg.topology == "single" and i.world == "gaia2" and i.wall_clock_sec == 420 and i.end_when_idle
+            assert time_channel(i) is None and i.cot_clock is None
     smoke = sweep.load_spec(REPO / "configs/sweeps/gaia2_time_interrupt_smoke.yaml")  # the time interrupt's X
     assert {c: cfg.interactive.time_interrupt_every_sec for c, cfg in smoke.configs.items()} == {
         "single_baseline_msg_session_every15": 15, "single_baseline_msg_session_every30": 30,
@@ -615,6 +740,8 @@ def test_real_world_tools_user_channel_and_verdict():
     w.start()
     try:
         assert w.pending()
+        hurry = w.hurry_up()  # the deletes wait for their invites (31 s on): nothing is due yet
+        assert hurry.take() == [] and not hurry.pending() and hurry.next_at() is None
         out = w.run("SystemApp__get_current_time", {})
         assert "2024-10-15" in out.text and not out.is_error
         assert w.run("Calendar__delete_calendar_event", {"event_id": "nope"}).is_error

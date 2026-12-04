@@ -867,7 +867,8 @@ apartments, cabs, city, files) are its tools, the scenario's task is message
 calendar invites, cancellations; 355 in the split, a median of 2 per scenario)
 arrive as the apps' notifications. Nothing else that asks for anything is
 sent: no status checks, questions or response timers (gaia2_time_cot's clocks
-add the time, with no id and nothing to answer). Gaia2's judge checks each action against the
+add the time, with no id and nothing to answer; gaia2_time_timer's hurry-up
+asks for what is due). Gaia2's judge checks each action against the
 scenario's reference, its time included (-10/+25 s around the reference's
 delay after what it reacts to).
 
@@ -887,6 +888,8 @@ scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
 | `gaia2_time_cot.yaml` | the time since the session started: `single_baseline`, `single_baseline_cot_event_session` (a line per event at the start of each call's reasoning) , `single_baseline_tool_event_session` (the tool clock: each tool result opens with its call's "started" line and closes with its "ended" line) , `single_baseline_msg_session` (the time interrupt: every 15 s, the time as a user message, which stops the model's reasoning or ends its wait) and `single_noclock_baseline` (the baseline without the apps' clock, `SystemApp__get_current_time`) |
 | `gaia2_time_smoke.yaml` | the five conditions of `gaia2_time_cot.yaml` on a single-turn and a two-turn scenario |
 | `gaia2_time_interrupt_smoke.yaml` | the time interrupt every 15, 30 and 60 s on the same two scenarios, to choose its X |
+| `gaia2_time_timer.yaml` | the hurry-up: `single_baseline` and `single_wait_cap`, where a wait ends once an action of the reference is due and not done (5 to 20 s after its due time, once per action) and the harness sends "Hurry up: do now whatever is due." |
+| `gaia2_time_timer_smoke.yaml` | its two conditions on the same two scenarios |
 | `gaia2_time_noclock.yaml` | the last batch: the clock arms of `gaia2_time_cot.yaml` without the apps' clock (`single_noclock_baseline_cot_event_session`, `single_noclock_baseline_tool_event_session`, `single_noclock_baseline_msg_session`) and their same-batch control, `single_noclock_baseline` |
 | `gaia2_time_noclock_smoke.yaml` | its four conditions on the same two scenarios |
 

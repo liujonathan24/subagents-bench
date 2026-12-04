@@ -472,6 +472,13 @@ class Gaia2World:
                 "events": [JsonScenarioExporter.convert_completed_event(e).model_dump(mode="json")
                            for e in self.events()]}
 
+    def hurry_up(self) -> Any:
+        """The hurry-up's rule over this world (``interactive.hurry_when_due``;
+        :class:`~subagents_bench.gaia2.due.HurryUp`): its judge (only read), its event log (read under ``lock``) and its
+        clock. Once started."""
+        from .due import HurryUp
+        return HurryUp(self.judge, self.events, self.world_time, self.lock)
+
     def validate(self) -> dict[str, Any]:
         """This world's judge over its own event log (the hard checks unless built with another config)."""
         from are.simulation.environment import Environment

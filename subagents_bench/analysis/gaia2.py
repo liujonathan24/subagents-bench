@@ -18,7 +18,10 @@ the episode's ``t_start``). Per session:
 - ``first_reply_sec``: the first reply to the task (message #1; ``replies.jsonl`` ``to`` 1), None if never;
   ``n_gaia2_user``: the replies that reached Gaia2's user (``gaia2_user``: every ``reply`` to #1);
 - ``n_notifications`` (inbox ``kind: "notification"``), ``n_notifications_delivered`` (``t_delivered`` set) and
-  ``notification_delay_median_sec`` (median ``t_delivered - t_ready`` of the delivered ones).
+  ``notification_delay_median_sec`` (median ``t_delivered - t_ready`` of the delivered ones);
+- the hurry-up's counts (``interactive.hurry_when_due``; ``episode.json``, None without it): ``n_hurry_messages``
+  (the hurry-ups delivered), ``n_hurry_ups`` (the reference actions they hurried) and ``n_hurry_followed`` (those the
+  agent then did inside their window).
 
 Per (sweep, condition) (``gaia2_conditions``), over the valid sessions: ``success_rate`` with its Wilson interval
 over the sessions with a verdict (``n_judged``), ``success_hard_rate``, ``matched_frac_mean``, ``time_checked_frac``
@@ -47,6 +50,7 @@ VERDICT = "gaia2_verdict.json"
 VERDICT_HARD = "gaia2_verdict_hard.json"
 EVENTS = "gaia2_events.json"
 TASK_MSG_ID = 1  # the Gaia2 task is the session's message #1
+HURRY_COUNTS = ("n_hurry_messages", "n_hurry_ups", "n_hurry_followed")  # the hurry-up's (episode.json)
 
 
 def _json(path: Path) -> Any:
@@ -132,6 +136,7 @@ def session_row(t: Trial) -> dict[str, Any]:
         "n_replies": len(replies), "n_gaia2_user": sum(bool(x.get("gaia2_user")) for x in replies),
         "n_notifications": len(notes), "n_notifications_delivered": len(delays),
         "notification_delay_median_sec": _median(delays),
+        **{k: ep.get(k) for k in HURRY_COUNTS},
     }
 
 
