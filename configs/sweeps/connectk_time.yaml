@@ -19,7 +19,7 @@ name: connectk_time
 base: configs/sail/base.yaml
 dataset_path: tasks/connectk
 tasks: [connectk-train]
-rounds: 5
+rounds: 15
 order_seed: 0
 harbor:
   environment: prime

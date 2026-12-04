@@ -1,0 +1,16 @@
+# The long budgets of the Connect 5 time study (docs/CONNECTK.md): the 4 conditions (base, events, posts, clock) at
+# 40 and 60 minutes, 5 rounds each = 40 sessions. With connectk_time (10 min), connectk_time_budget (5 and 20 min)
+# and connectk_time_clock, every condition runs at 5, 10, 20, 40 and 60 minutes. The 60-minute conditions come first.
+#   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_long.yaml --jobs-at-once 15
+extends: configs/sweeps/connectk_time.yaml
+inherit_conditions: false
+name: connectk_time_long
+conditions:
+  base_b3600:   {interactive: {wall_clock_sec: 3600}}
+  events_b3600: {interactive: {wall_clock_sec: 3600, cot_clock: session, cot_clock_mode: events}}
+  posts_b3600:  {interactive: {wall_clock_sec: 3600, time_post_every_sec: 15}}
+  clock_b3600:  {interactive: {wall_clock_sec: 3600, clock_tool: true}}
+  base_b2400:   {interactive: {wall_clock_sec: 2400}}
+  events_b2400: {interactive: {wall_clock_sec: 2400, cot_clock: session, cot_clock_mode: events}}
+  posts_b2400:  {interactive: {wall_clock_sec: 2400, time_post_every_sec: 15}}
+  clock_b2400:  {interactive: {wall_clock_sec: 2400, clock_tool: true}}
