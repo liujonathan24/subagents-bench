@@ -1,0 +1,62 @@
+# Time provision on Connect 5 timed training (docs/CONNECTK.md). One fixed task: an agent improves a PPO trainer that
+# starts at its default settings and submits a network before a 10-minute wall-clock deadline; a held-out bot panel
+# scores it.
+#   python -m subagents_bench.connectk.task tasks/connectk --image prime/jonathanliu/connectk-train:v2
+#   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time.yaml --jobs-at-once 15
+#
+# The time the harness shows (every condition: no step notes, no elapsed time on any message):
+#   base     none. The session still ends at the deadline. The agent can run `date` itself.
+#   events   the event clock: each call's reasoning opens with a line per event since the last call (each tool call
+#            starting and ending), at its time since the session started
+#   posts    every 15 s the harness stops the model's generation, in any part of it (thinking, text or a tool call),
+#            and posts "Time: +HH:MM:SS since the session started."; a post during a command comes when it ends
+#   clock    a `clock` tool and nothing else: a call returns the minutes of the session that remain ("6.3 minutes
+#            remaining."). The fair version of base: the time is there, but only if the agent asks for it. Added
+#            after the first 15 sessions; it runs from configs/sweeps/connectk_time_clock.yaml.
+# One budget, 10 minutes (the budget factor of the first plan is dropped). One model, DeepSeek V4.1 Flash on Prime
+# (the event clock renders its prompt through Prime's raw completions). 3 conditions x 5 rounds = 15 sessions.
+name: connectk_time
+base: configs/sail/base.yaml
+dataset_path: tasks/connectk
+tasks: [connectk-train]
+rounds: 15
+order_seed: 0
+harbor:
+  environment: prime
+  n_concurrent: 1
+  agent_timeout_multiplier: 1.0
+
+overrides:
+  topology: single
+  orchestrator:
+    model: deepseek/deepseek-v4.1-flash-1017
+    provider: prime
+    completion_window: null
+    temperature: 0.7
+    max_output_tokens: 32768
+    request_timeout_sec: 900
+    retry_budget_sec: 1200
+    reasoning_effort: high
+    price_in: 0.3
+    price_cache_read: 0.006
+    price_out: 1.2
+    chat_format: deepseek-v4.1
+  subagent:
+    model: null
+  interactive:
+    task: connectk
+    wall_clock_sec: 600
+    time_notes: false
+    replies: false
+    end_when_idle: true
+    max_context_chars: 400000
+  budget:
+    orchestrator_steps: 2000           # a safety cap only: the deadline ends the session
+    command_timeout_sec: 600
+    max_command_timeout_sec: 3600
+
+conditions:
+  base:   {}
+  events: {interactive: {cot_clock: session, cot_clock_mode: events}}
+  posts:  {interactive: {time_post_every_sec: 15}}
+  clock:  {interactive: {clock_tool: true}}

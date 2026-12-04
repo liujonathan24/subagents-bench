@@ -64,15 +64,22 @@ from .hints import Hint, answered_by_text
 from .llm import (BillingError, CallCancel, CallInterrupted, ChatClient, LLMError, Message, ToolCall, ToolResult,
                   ToolSpec)
 from .orchestrator import SPAWN_SPEC, Orchestrator
-from .prompts import (COT_EVENT, FIRST_HINT, REPORT_EVENT, REPORTED_SCOPE, UNKNOWN_TOOL, USER_EVENT, WAIT_RESULT,
-                      clock, cot_clock_note, cot_events_note, cot_stamp, interactive_note, interactive_prompt,
-                      partial_turn, request_text, timer_event)
+from .prompts import (CLOCK_POST, CLOCK_RESULT, COT_EVENT, FIRST_HINT, REPORT_EVENT, REPORTED_SCOPE, UNKNOWN_TOOL,
+                      USER_EVENT, WAIT_RESULT, WAIT_RESULT_UNTIMED, clock, cot_clock_note, cot_events_note, cot_stamp,
+                      hms, interactive_note, interactive_prompt, partial_turn, request_text, timer_event, untimed)
 from .records import EpisodeRecorder
 from .snapshots import Snapshotter
 from .subagent import Dispatch, DispatchResult, Runtime, new_dispatch, run_dispatch
 from .timers import Timer, Timers
 from .tools import ToolOutput, truncate
 
+TIMED_WAIT_SPEC = ToolSpec(  # interactive.task connectk: nothing arrives but the clock posts
+    "wait",
+    "Pause for timeout_sec seconds.",
+    {"type": "object", "properties": {"timeout_sec": {"type": "integer", "description": "How long to wait, in "
+                                                                                       "seconds."}},
+     "required": ["timeout_sec"]},
+)
 WAIT_SPEC = ToolSpec(
     "wait",
     "Pause until something new arrives for you (a new user message, or a subagent report when subagents run "
@@ -80,6 +87,11 @@ WAIT_SPEC = ToolSpec(
     {"type": "object", "properties": {"timeout_sec": {"type": "integer", "description": "Longest wait in seconds "
                                                                                        "(default: until something arrives)."}},
      "required": []},
+)
+CLOCK_SPEC = ToolSpec(  # interactive.clock_tool
+    "clock",
+    "Show how many minutes of the session remain.",
+    {"type": "object", "properties": {}, "required": []},
 )
 BACKGROUND_SPAWN_SPEC = ToolSpec(
     "spawn_subagents",
@@ -133,7 +145,7 @@ ELIDE_TO = 0.75  # elide down to this fraction of max_context_chars, so the prom
 
 class InteractiveOrchestrator(Orchestrator):
     def __init__(self, config: ExperimentConfig, env: Any, rec: EpisodeRecorder, workdir: str, hints: list[Hint],
-                 client_factory: Callable[[Any], Any] = ChatClient, timers: bool | None = None):
+                 client_factory: Callable[[Any], Any] = ChatClient, timers: bool | None = None, cores: int = 4):
         problems = cot_clock_problems(config)
         if problems:  # before anything starts (preflight checks it for a sweep)
             raise ConfigError("; ".join(problems))
@@ -146,11 +158,13 @@ class InteractiveOrchestrator(Orchestrator):
         if self.background:
             specs = [BACKGROUND_SPAWN_SPEC if s.name == "spawn_subagents" else s for s in specs]
         reply = BUNDLE_REPLY_SPEC if self.icfg.bundle > 1 else REPLY_SPEC
-        self.specs = specs + ([STOP_SPEC] if self.background and config.subagent.stop_tool else []) + [WAIT_SPEC] + \
-            ([reply] if self.icfg.replies else []) + ([SET_TIMER_SPEC] if self.icfg.self_timer else [])
+        wait = TIMED_WAIT_SPEC if self.icfg.task == "connectk" else WAIT_SPEC
+        self.specs = specs + ([STOP_SPEC] if self.background and config.subagent.stop_tool else []) + [wait] + \
+            ([reply] if self.icfg.replies else []) + ([SET_TIMER_SPEC] if self.icfg.self_timer else []) + \
+            ([CLOCK_SPEC] if self.icfg.clock_tool else [])
         self.sent: dict[int, Hint] = {}  # delivered messages by id, for `reply`
         self.answered: set[int] = set()  # ids replied to
-        self.system = interactive_prompt(config, workdir)
+        self.system = interactive_prompt(config, workdir, cores)
         self.cv = threading.Condition()
         self.live: dict[str, tuple[Dispatch, float]] = {}  # running background dispatches -> (dispatch, t_start)
         self.done: list[tuple[Dispatch, DispatchResult, float]] = []  # ended, report not delivered yet
@@ -164,8 +178,9 @@ class InteractiveOrchestrator(Orchestrator):
         self.partial_turns: list[Message] = []  # assistant turns kept from timer interrupts, for elision
         self.snapshotter: Snapshotter | None = None
         self.in_row = 0  # calls in a row interrupted by a message
-        if timers is None:  # from the config: the user's timers, the model's own, or both
-            timers = self.icfg.respond_within_sec is not None or self.icfg.self_timer
+        if timers is None:  # from the config: the user's timers, the model's own, the clock posts, or any of them
+            timers = self.icfg.respond_within_sec is not None or self.icfg.self_timer \
+                or self.icfg.time_post_every_sec is not None
         self.timers = Timers(rec, self.cv) if timers else None
         self._interrupt = self._interrupt_rule if self.timers is not None else \
             self._interrupt_due if self.icfg.interrupt else None
@@ -196,6 +211,7 @@ class InteractiveOrchestrator(Orchestrator):
                 self.snapshotter.start()
             timer.start()
             self._start_user_timers()
+            self._next_clock_post(self.t0)
             if self.icfg.cot_clock is not None:
                 self._start_cot_clock()
             self.rec.transcript(self.who, Message("system", self.system))
@@ -365,6 +381,16 @@ class InteractiveOrchestrator(Orchestrator):
             self.timers.start("user", within - self.icfg.respond_now_lead_sec, msg_id=h.msg_id,
                               cancel_on={h.msg_id, *listed}, t_set=self.t0 + h.t_offset)
 
+    def _next_clock_post(self, now: float) -> None:
+        """``time_post_every_sec`` (P): the next clock post, at the first k * P after ``now`` (k >= 1). One is
+        pending at a time, so the posts that come due while a step runs are delivered as one, the newest."""
+        p = self.icfg.time_post_every_sec
+        if p is None or self.timers is None:
+            return
+        k = math.floor((now - self.t0) / p + 1e-9) + 1
+        if k * p < self.icfg.wall_clock_sec:
+            self.timers.start("clock", k * p, t_set=self.t0)
+
     def _set_timer(self, args: dict) -> ToolOutput:
         """``set_timer(seconds, to)``: the model's own timer, capped at what is left of the session."""
         now = time.time()
@@ -383,16 +409,21 @@ class InteractiveOrchestrator(Orchestrator):
         return ToolOutput(f"[timer set: it goes off in {sec:g} s, at {clock(t.t_fire - self.t0)} elapsed{about}]")
 
     def _timer_pending(self) -> bool:
-        """A timer that can still reach the model: one firing before the session's deadline."""
-        return self.timers is not None and self.timers.any_pending(before=self.t0 + self.icfg.wall_clock_sec)
+        """A timer that can still reach the model: one firing before the session's deadline. Clock posts do not
+        count: they keep coming, and an idle session still ends."""
+        return self.timers is not None and self.timers.any_pending(before=self.t0 + self.icfg.wall_clock_sec,
+                                                                   sources=("user", "self"))
 
-    def _timer_fired(self, now: float) -> bool:
-        return self.timers is not None and self.timers.fired(now)
+    def _timer_fired(self, now: float, sources: tuple[str, ...] = ("user", "self", "clock")) -> bool:
+        return self.timers is not None and self.timers.fired(now, sources)
 
     def _interrupt_rule(self, call: CallCancel) -> bool | str:
-        """With timers: a fired timer stops the call (``timer``) unless it is streaming a tool call; no
-        minimum age and no streak limit (each timer fires once). Else the message rule, if on."""
-        if not call.in_tool_call and self._timer_fired(time.time()):
+        """With timers: a fired timer stops the call (``timer``); no minimum age and no streak limit (each timer
+        fires once). A user or self timer lets a call that is streaming a tool call finish; a clock post
+        (``time_post_every_sec``) stops any part of the reply, reasoning, text or tool call. Else the message
+        rule, if on."""
+        now = time.time()
+        if self._timer_fired(now, ("clock",)) or (not call.in_tool_call and self._timer_fired(now, ("user", "self"))):
             return "timer"
         return "message" if self.icfg.interrupt and self._interrupt_due(call) else False
 
@@ -414,7 +445,7 @@ class InteractiveOrchestrator(Orchestrator):
         prefix = "".join(f"{line}\n" for line in lines)
         if prefix and reasoning.startswith(prefix):  # the event clock's lines: not what the model streamed
             reasoning = reasoning[len(prefix):].removeprefix("\n")  # and the blank line after them
-        kept = partial_turn(reasoning, text, self.cfg.tools.max_output_chars)
+        kept = partial_turn(reasoning, text, self.cfg.tools.max_output_chars, cancel.streamed_tool_calls())
         if kept:
             turn = Message("assistant", kept)
             self._add(turn, call_id)
@@ -456,8 +487,15 @@ class InteractiveOrchestrator(Orchestrator):
             fired = self.timers.take_fired(now, step) if self.timers is not None else []
         if not hints and not done and not fired:
             return
+        posts = [t for t in fired if t.source == "clock"]
+        fired = [t for t in fired if t.source != "clock"]
         parts: list[tuple[float, str]] = [
             (t.t_fire, timer_event(t.source, t.t_fire - self.t0, t.t_set - self.t0, t.msg_id)) for t in fired]
+        if posts:  # the newest grid time passed; then the next post
+            p = self.icfg.time_post_every_sec
+            k = math.floor((now - self.t0) / p + 1e-9)
+            parts.append((self.t0 + k * p, CLOCK_POST.format(hms=hms(k * p))))
+            self._next_clock_post(now)
         for h in hints:
             t_ready = self.t0 + h.t_offset
             self._hint_record(h, now, step)
@@ -473,9 +511,11 @@ class InteractiveOrchestrator(Orchestrator):
             parts.append((t_end, REPORT_EVENT.format(at=clock(t_end - self.t0), agent=d.agent_id, status=r.status,
                                                      steps=r.steps_used, instruction=truncate(d.instruction, 300),
                                                      report=body)))
+        if not self.icfg.time_notes:  # no elapsed-time headers
+            parts = [(t, untimed(p)) for t, p in parts]
         text = "\n\n".join(p for _, p in sorted(parts, key=lambda x: x[0]))
         if self._events is not None:  # the event clock: each delivery at its delivery time, in the text's order
-            labels = [(t.t_fire, COT_EVENT["timer"]) for t in fired] + \
+            labels = [(t.t_fire, COT_EVENT["timer"]) for t in fired + posts] + \
                 [(self.t0 + h.t_offset, self._message_label(h)) for h in hints] + \
                 [(t_end, COT_EVENT["report"].format(agent=self._agent_label(d.agent_id))) for d, _, t_end in done]
             for _, label in sorted(labels, key=lambda x: x[0]):
@@ -571,6 +611,8 @@ class InteractiveOrchestrator(Orchestrator):
     # -- steps and tools ---------------------------------------------------------------------
 
     def _note(self, step: int) -> str:
+        if not self.icfg.time_notes:
+            return ""
         with self.cv:
             now = time.time()
             running = [(d.agent_id, now - t) for d, t in self.live.values()] if self.background else None
@@ -584,15 +626,20 @@ class InteractiveOrchestrator(Orchestrator):
             return self.rec.tool(self.who, step, call_id, tc, lambda: self._set_timer(tc.arguments))
         if tc.name == "stop_subagents" and self.background and self.cfg.subagent.stop_tool:
             return self.rec.tool(self.who, step, call_id, tc, lambda: self._stop_subagents(tc.arguments))
+        if tc.name == "clock" and self.icfg.clock_tool:
+            return self.rec.tool(self.who, step, call_id, tc, lambda: ToolOutput(CLOCK_RESULT.format(
+                min=max(0.0, self.t0 + self.icfg.wall_clock_sec - time.time()) / 60)))
         if tc.name != "wait":
             return super()._tool(tc, step, call_id, groups)
 
         def wait() -> ToolOutput:
             timeout = wait_timeout(tc.arguments.get("timeout_sec"), self.icfg.wall_clock_sec)
+            if timeout is None and self.icfg.task == "connectk":  # an untimed wait would end the session
+                return ToolOutput("[error] `timeout_sec` must be a number of seconds; nothing was waited", True)
             t = time.time()
             if self._wait(timeout) == "idle":
                 self.idle = True
-            return ToolOutput(WAIT_RESULT.format(sec=time.time() - t))
+            return ToolOutput(WAIT_RESULT.format(sec=time.time() - t) if self.icfg.time_notes else WAIT_RESULT_UNTIMED)
 
         return self.rec.tool(self.who, step, call_id, tc, wait)
 

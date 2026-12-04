@@ -1,0 +1,5 @@
+# Backfill of connectk_time_long.yaml (40 and 60 minutes, 4 conditions), in its own jobs dir so that it runs while
+# the first 5 rounds still hold that sweep's lock. Part a: rounds 6-10; part b: rounds 11-15.
+#   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_long_b.yaml --rounds 11,12,13,14,15 --jobs-at-once 15
+extends: configs/sweeps/connectk_time_long.yaml
+name: connectk_time_long_b

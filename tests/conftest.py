@@ -21,3 +21,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             for item in items:
                 if marker in item.keywords:
                     item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def _no_prime_cli_login(tmp_path_factory, monkeypatch):
+    """Tests never read the machine's prime CLI login (subagents_bench.llm.prime_cli_login)."""
+    from subagents_bench import llm
+    monkeypatch.setattr(llm, "PRIME_CLI_CONFIG", tmp_path_factory.getbasetemp() / "no-prime-login" / "config.json")

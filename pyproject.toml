@@ -30,8 +30,11 @@ harbor = ["harbor==0.24.0; python_version >= '3.12'"]
 # Run the task containers on Modal instead of the local Docker (`harbor.environment: modal` in a
 # sweep spec); needs a Modal token (`modal token new`, ~/.modal.toml).
 modal = ["harbor[modal]==0.24.0; python_version >= '3.12'"]
+# Run the task VMs on Prime Intellect (`harbor.environment: prime`, the Connect 5 task's prebuilt image); uses the
+# prime CLI's login (`prime login`).
+prime = ["harbor[prime]==0.24.0; python_version >= '3.12'"]
 dev = ["pytest>=8.0"]
-all = ["subagents-bench[harbor,modal,dev]"]
+all = ["subagents-bench[harbor,modal,prime,dev]"]
 
 [project.scripts]
 subagents-bench = "subagents_bench.cli:main"
