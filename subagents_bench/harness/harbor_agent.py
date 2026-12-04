@@ -59,6 +59,10 @@ echo "__SB_KILLED $n"
 # the time between this command and the session's start), and a CPU sampler outside the agent's process groups
 CONNECTK_DIR = "/var/lib/sb"
 DEADLINE_GRACE_SEC = 2.0
+# copied over the image's copies at the start, so a change to the starter or to submit needs no new image
+CONNECTK_HANDOUT = Path(__file__).resolve().parent.parent / "connectk" / "handout"
+CONNECTK_FILES = (("train.py", "/workspace/train.py"), ("model.py", "/workspace/model.py"),
+                  ("submit", "/usr/local/bin/submit"))
 CONNECTK_START = """set -e
 d={d}; mkdir -p "$d/submissions"
 t0=$(date +%s.%N)
@@ -182,7 +186,10 @@ class OrchestratorAgent(BaseAgent):
 
     async def _connectk_start(self, environment: Any) -> dict[str, Any]:
         """``interactive.task: connectk``: write the deadline and start the CPU sampler in the sandbox. A failure
-        fails the trial: the grader needs the deadline."""
+        fails the trial: the grader needs the deadline. First it copies the handout files over the image's."""
+        for name, target in CONNECTK_FILES:
+            await environment.upload_file(CONNECTK_HANDOUT / name, target)
+        await environment.exec("chmod +x /usr/local/bin/submit", timeout_sec=30)
         res = await environment.exec(connectk_start(self.config.interactive.wall_clock_sec), timeout_sec=60)
         m = re.search(r"__SB_CK (\d+) ([\d.]+)", res.stdout or "")
         if m is None:

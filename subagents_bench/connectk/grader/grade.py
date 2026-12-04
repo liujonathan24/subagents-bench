@@ -13,12 +13,23 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
+import signal
 import sys
 
 SB = pathlib.Path(os.environ.get("SB_DIR", "/var/lib/sb"))  # overrides for tests
 OUT = pathlib.Path(os.environ.get("VERIFIER_DIR", "/logs/verifier"))
 MAX_PARAMS = 250_000
 OPENINGS = 25
+GRADE_LIMIT_SEC = 120  # a network that keeps submit's limit grades in about 25 s; a search inside it takes minutes
+
+
+class TooSlow(Exception):
+    pass
+
+
+def _alarm(signum, frame):
+    raise TooSlow(f"grading took over {GRADE_LIMIT_SEC} s (a network grades in about 25 s)")
 
 
 def read_float(path: pathlib.Path) -> float | None:
@@ -107,9 +118,17 @@ def main() -> None:
             reward["submit_margin_sec"] = deadline - last["t_submit"]
         if t0 is not None:
             reward["submit_at_sec"] = last["t_submit"] - t0
+        shutil.copytree(last["dir"], OUT / "submission", ignore=shutil.ignore_patterns("__pycache__"),
+                        dirs_exist_ok=True)  # kept with the logs, for a later look
         try:
-            from subagents_bench.connectk.panel import GIVEN, HELDOUT, score_net
-            scores = score_net(load(last["dir"]), GIVEN + HELDOUT, n_openings=OPENINGS, threads=os.cpu_count())
+            from subagents_bench.connectk.panel import GIVEN, HELDOUT, import_connectk, score_net
+            import_connectk()  # model.py may import connectk
+            signal.signal(signal.SIGALRM, _alarm)
+            signal.alarm(GRADE_LIMIT_SEC)
+            try:
+                scores = score_net(load(last["dir"]), GIVEN + HELDOUT, n_openings=OPENINGS, threads=os.cpu_count())
+            finally:
+                signal.alarm(0)
             details["scores"] = scores
             mean = lambda names: sum(scores[n] for n in names) / len(names)  # noqa: E731
             reward.update(reward=mean(HELDOUT), heldout_score=mean(HELDOUT), given_score=mean(GIVEN))

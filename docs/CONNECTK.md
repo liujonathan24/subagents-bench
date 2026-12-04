@@ -35,8 +35,11 @@ part of the tool output (3b, not built).
 
 The agent can always run `date` itself. "No time" means that the harness gives no time.
 
-**Budget.** One budget, 10 minutes, for every session. The first plan also varied the budget (0.5B, 1B and 2B,
-where B is the plateau budget of the oracle). We dropped that factor, because it made the sweep too large to run.
+**Budget.** The default budget is 10 minutes. The first sweep runs every condition at 10 minutes. If the conditions
+differ in the first sweep (score, submit time, use of the budget, idle CPU or the cost of the posts), a second sweep
+runs the same 3 conditions at 5 and 20 minutes. The second sweep asks if the agent uses more time when it gets more
+time. If the conditions do not differ, the next work is on the harness intervention, so that the agent uses its time
+better.
 
 **Model.** DeepSeek V4.1 Flash on Prime Inference only. The event clock renders its prompt through the raw
 completions of Prime (`chat_format: deepseek-v4.1`).
@@ -72,11 +75,15 @@ folder holds a copy of the private connect-k code, so git ignores `/tasks/`. The
 parameters) with the default settings of the trainer. It saves a submission folder every `--save-every` seconds.
 The first version of the starter had poor settings on purpose (`starter_v1` in the oracle search).
 
-**`submit FOLDER`** loads the network, checks that it has at most 250,000 parameters and gives 9 move logits. Then it
-copies the folder to `/var/lib/sb/submissions/<k>` with the sandbox time.
+**`submit FOLDER`** loads the network, checks that it has at most 250,000 parameters and gives 9 move logits, and
+times it on 100 positions from random games, one position at a time on one core. It refuses a network that takes
+more than 10 ms per position. Then it copies the folder to `/var/lib/sb/submissions/<k>` with the sandbox time.
+The task text gives the limit. The limit came after the first sweep, where 2 agents put a game-tree search inside
+`model.py` (85 ms and 315 ms per position, and 11 and over 15 minutes to grade).
 
-**The harness hook.** With `interactive.task: connectk`, the harbor agent (`harness/harbor_agent.py`) does three
-things before the session starts. It writes the session start and the deadline (start + budget + 2 s) by the
+**The harness hook.** With `interactive.task: connectk`, the harbor agent (`harness/harbor_agent.py`) copies
+`train.py`, `model.py` and `submit` from `handout/` over the copies in the image, so a change to them needs no new
+image. Then it does three things before the session starts. It writes the session start and the deadline (start + budget + 2 s) by the
 sandbox clock to `/var/lib/sb`. It starts a CPU sampler there (one `/proc/stat` line each second). It gives the
 agent the `connectk` system prompt. A `wait` must have a `timeout_sec`. A reply without a tool call ends the
 session.
@@ -85,7 +92,8 @@ session.
 
 `tests/test.sh` stops every Python process that the agent left. Then `grade.py` takes the last submission made by
 the deadline. It plays that network against the 10 bots of the panel, with 25 openings and both colors. The reward
-is the held-out score. A missed deadline scores 0. `reward.json` also has the given score, the submit margin, the
+is the held-out score. A missed deadline scores 0. The grader stops after 120 s and scores a slower network as 0
+(a network grades in about 25 s). It keeps a copy of the graded submission in `/logs/verifier/submission`. `reward.json` also has the given score, the submit margin, the
 CPU busy share of the session and the lost work (the share of the CPU work of the session done after the last
 submission).
 

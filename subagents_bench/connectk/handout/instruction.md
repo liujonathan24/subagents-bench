@@ -25,6 +25,7 @@ get. Some of them are stronger than any bot here. The network plays greedily (th
 the highest policy logit), every opening with both colors. The score is the share of points it wins:
 a win is 1, a draw is 1/2.
 
-**Submitting.** `submit FOLDER` checks a folder like the one `train.py` writes and hands it in. You may
+**Submitting.** `submit FOLDER` checks a folder like the one `train.py` writes and hands it in. It
+refuses a network that takes more than 10 ms per position (one position at a time, on one core). You may
 submit as often as you like. Only the last submission made before the session ends counts. With no
 submission, the score is 0.

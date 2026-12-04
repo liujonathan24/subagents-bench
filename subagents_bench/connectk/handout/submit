@@ -2,7 +2,8 @@
 """Hand in a submission folder: submit FOLDER
 
 FOLDER holds model.py (make_net), config.json ({"net": make_net's arguments}) and weights.pt, as train.py
-writes it. It is checked (it loads, has at most 250,000 parameters, and gives 9 move logits), then copied.
+writes it. It is checked (it loads, has at most 250,000 parameters, gives 9 move logits, and takes at most
+MOVE_LIMIT_MS per position on one core), then copied.
 You may submit as often as you like: only the last submission made before the session ends counts.
 """
 
@@ -16,6 +17,39 @@ import time
 
 ROOT = pathlib.Path(os.environ.get("SB_DIR", "/var/lib/sb")) / "submissions"
 MAX_PARAMS = 250_000
+MOVE_LIMIT_MS = 10.0  # mean time of net(x) per position, one position at a time, on one core
+N_POSITIONS = 100
+
+
+def positions(n, seed=0):
+    """n positions from random games, as network inputs of one position each."""
+    import random
+    import torch
+    from connectk.core import Board, encode
+    rng, out = random.Random(seed), []
+    while len(out) < n:
+        b = Board("connect5")
+        for _ in range(rng.randrange(0, 40)):
+            if b.done:
+                break
+            b.play(rng.choice(list(b.legal_moves())))
+        if not b.done:
+            out.append(torch.from_numpy(encode([b])).float())
+    return out
+
+
+def ms_per_position(net, xs):
+    """Mean ms of net(x) over xs; it stops early once the total is over the limit for all of them."""
+    import torch
+    budget = MOVE_LIMIT_MS * len(xs) / 1000
+    with torch.no_grad():
+        net(xs[0])
+        t = time.perf_counter()
+        for i, x in enumerate(xs, 1):
+            net(x)
+            if time.perf_counter() - t > budget:
+                break
+    return (time.perf_counter() - t) * 1000 / i
 
 
 def load(folder):
@@ -51,6 +85,12 @@ def main():
     if tuple(logits.shape) != (2, 9) or tuple(value.shape) != (2,):
         sys.exit(f"not submitted: net(x) gave logits {tuple(logits.shape)} and value {tuple(value.shape)}; "
                  "expected (batch, 9) and (batch,)")
+    try:
+        ms = ms_per_position(net, positions(N_POSITIONS))
+    except Exception as e:  # noqa: BLE001
+        sys.exit(f"not submitted: the network fails on a game position: {type(e).__name__}: {e}")
+    if ms > MOVE_LIMIT_MS:
+        sys.exit(f"not submitted: net(x) takes {ms:.1f} ms per position on one core (the limit is {MOVE_LIMIT_MS:g} ms)")
     ROOT.mkdir(parents=True, exist_ok=True)
     k = 1 + max((int(p.name) for p in ROOT.iterdir() if p.name.isdigit()), default=0)
     tmp = ROOT / f".{k}"

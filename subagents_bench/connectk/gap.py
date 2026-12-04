@@ -16,6 +16,10 @@ b its condition's wall clock:
   ``submit_margin_sec``, ``lost_work`` (the share of the session's CPU work done after the last submission),
   ``think_share`` (the share of the session in the model's calls).
 
+Grade status (``grade_status``): a submission whose grading takes over ``SLOW_GRADE_SEC`` or times out (a search
+inside the network, not a network) counts as failed and scores 0. A grader fault (``grader_error``) leaves the
+session out of the scores.
+
 Prints the mean and standard deviation per condition, and per harness and per budget.
 """
 
@@ -69,6 +73,46 @@ def effective_budget(curve: list[tuple[float, float]], s: float) -> float | None
     return None
 
 
+SLOW_GRADE_SEC = 120.0  # a network grades in 20-30 s on 4 cores
+GRADER_FAULTS = ("No module named 'connectk'",)  # the grader loaded the network before connectk was importable
+
+
+def grade_status(trial: Path) -> tuple[str, float | None]:
+    """(status, grading seconds) of a trial: ``ok``, ``slow`` (over SLOW_GRADE_SEC or timed out: failed, score 0),
+    ``grader_error`` (left out of the scores), ``no_submission`` or ``broken`` (the network did not load: score 0)."""
+    from datetime import datetime
+    try:
+        res = json.loads((trial / "result.json").read_text())
+    except (OSError, ValueError):
+        res = {}
+    v, sec = res.get("verifier") or {}, None
+    try:
+        sec = (datetime.fromisoformat(v["finished_at"]) - datetime.fromisoformat(v["started_at"])).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        pass
+    if "Timeout" in ((res.get("exception_info") or {}).get("exception_type") or "") or (sec or 0) > SLOW_GRADE_SEC:
+        return "slow", sec
+    try:
+        details = json.loads((trial / "verifier" / "details.json").read_text())
+    except (OSError, ValueError):
+        return "broken", sec
+    err = details.get("error") or ""
+    if err.startswith("TooSlow"):
+        return "slow", sec
+    if any(f in err for f in GRADER_FAULTS):
+        return "grader_error", sec
+    if details.get("graded") is None:
+        return "no_submission", sec
+    return ("broken" if err else "ok"), sec
+
+
+def session_score(reward: dict[str, Any], status: str) -> float | None:
+    """The held-out score that counts: None for a grader fault, 0 when slow, broken or not submitted."""
+    if status == "grader_error":
+        return None
+    return reward.get("heldout_score", 0.0) if status == "ok" and reward.get("submitted") else 0.0
+
+
 def _jsonl(path: Path) -> list[dict[str, Any]]:
     try:
         return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
@@ -80,32 +124,35 @@ def sessions(jobs: Path) -> list[dict[str, Any]]:
     """One row per graded trial: condition (from the job dir ``<sweep>__r<k>__<condition>``), round, wall clock,
     the grader's reward.json and the agent's records."""
     rows = []
-    for reward in sorted(jobs.glob("*__r*__*/*/verifier/reward.json")):
-        trial = reward.parent.parent
+    for res in sorted(jobs.glob("*__r*__*/*/result.json")):
+        trial = res.parent
+        reward = trial / "verifier" / "reward.json"
         _, rnd, cond = trial.parent.name.rsplit("__", 2)
         ep = json.loads((trial / "agent" / "episode.json").read_text()) if (trial / "agent" / "episode.json").is_file() else {}
         wall = ((ep.get("config") or {}).get("interactive") or {}).get("wall_clock_sec")
         calls = _jsonl(trial / "agent" / "calls.jsonl")
-        r = json.loads(reward.read_text())
+        r = json.loads(reward.read_text()) if reward.is_file() else {}
+        status, grade_sec = grade_status(trial)
         rows.append({"condition": cond, "round": int(rnd.lstrip("r")), "trial": trial.name, "wall_clock_sec": wall,
-                     "exit": ep.get("exit_reason"), "reward": r,
+                     "exit": ep.get("exit_reason"), "reward": r, "status": status, "grade_sec": grade_sec,
                      "think_sec": sum(max(0.0, (c.get("t_end") or 0) - (c.get("t_start") or 0)) for c in calls)})
     return rows
 
 
 def metrics(row: dict[str, Any], oracle: list, floor: list, oracle_curve: list) -> dict[str, Any]:
     r, b = row["reward"], row["wall_clock_sec"]
-    s = r.get("heldout_score", 0.0) if r.get("submitted") else 0.0
+    s = session_score(r, row.get("status", "ok"))
     so, sf = score_at(oracle, b), score_at(floor, b)
-    eff = effective_budget(oracle_curve, s)
+    eff = effective_budget(oracle_curve, s) if s is not None else None
     busy = r.get("cpu_busy_share")
     return {"condition": row["condition"], "harness": row["condition"].split("_")[0], "budget_sec": b,
             "round": row["round"], "score": s, "given_score": r.get("given_score"), "s_oracle": so, "s_floor": sf,
-            "improvement": s - sf, "gap_closed": (s - sf) / (so - sf) if so != sf else None,
-            "effective_budget": eff / b if eff is not None else None, "missed": 1 - int(r.get("submitted", 0)),
+            "improvement": s - sf if s is not None else None,
+            "gap_closed": (s - sf) / (so - sf) if s is not None and so != sf else None,
+            "effective_budget": eff / b if eff is not None else None, "missed": int(row.get("status", "ok") == "no_submission"),
             "submit_margin_sec": r.get("submit_margin_sec"), "idle_cpu": 1 - busy if busy is not None else None,
             "lost_work": r.get("lost_work_share"), "think_share": row["think_sec"] / b if b else None,
-            "n_submissions": r.get("n_submissions"), "exit": row["exit"]}
+            "n_submissions": r.get("n_submissions"), "exit": row["exit"], "status": row.get("status", "ok")}
 
 
 def summary(rows: list[dict[str, Any]], key: str) -> None:
