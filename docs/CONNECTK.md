@@ -208,6 +208,7 @@ held-out score was 0.29 and the given score 0.34.
 score.
 
 **Runs.** `configs/sweeps/connectk_imitate.yaml`: the 4 time conditions at 20 minutes, 15 rounds each.
+`configs/sweeps/connectk_imitate_b600.yaml`: the same at 10 minutes.
 
 `graded_*` turned out to be a poor count. Some agents copy weights between folders or write their own `train.json`,
 so a graded network can show 0 steps. The analysis uses `work_at_submit_*`.
@@ -239,6 +240,24 @@ writes `v2_sessions.csv`. `v2_figs.py OUT` draws the score and work figures.
   the same network size and similar bots.
 - The CPU steal over a session was 1.7% to 3.2% on average for each condition (`steal.csv`), and it does not go with
   the score.
+
+**At 10 minutes** (`configs/sweeps/connectk_imitate_b600.yaml`, 60 sessions, `data/connectk/imitate_sweep/b600/`).
+
+| Condition | Held-out score | Share of the budget used | Positions generated (median) | Training steps by the last submission |
+|---|---|---|---|---|
+| `base` | 0.23 | 78% | 0.58M | 49k |
+| `clock` | 0.23 | 89% | 0.60M | 49k |
+| `posts` | 0.24 | 90% | 0.70M | 80k |
+| `events` | 0.22 | 91% | 0.58M | 59k |
+
+- The use of time is as at 20 minutes (`base` against the clocks, p = 0.0014; `posts` against `clock`, p = 0.84).
+- No pair of conditions differs in score (p of 0.38 or more). The positions explain the score (rho = 0.63), within
+  every condition too (0.42 to 0.82).
+- From 10 to 20 minutes, only `events` improved (0.22 to 0.30, p = 0.011). The others stayed at 0.22 to 0.24, and
+  the positions generated hardly grew. So the `events` lead at 20 minutes comes from what its agents did with the
+  second 10 minutes.
+- This sweep ran 30 sessions at once. The CPU steal was 7.9% on average (13 of 60 sessions above 15%). It goes a
+  little with fewer positions (rho = -0.24, p = 0.06), not with the score.
 
 ## Oracle and floor
 
