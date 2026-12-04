@@ -4,8 +4,11 @@
         --model "Opus 5.5"=analysis/final_levels_opus ... --out figures/final
 
 Each ``--model NAME=DIR`` is one model's levels sweep, as ``scripts/analyze.sh`` writes it
-(``messages.csv``, ``estimates.csv``, ``calls.csv``, ``tools.csv``, ``episodes.csv``). Writes six
-figures, each with the table it draws (``<name>.csv``):
+(``messages.csv``, ``estimates.csv``, ``calls.csv``, ``tools.csv``, ``episodes.csv``). The settings
+are the final study's three whenever one of them ran (any other setting left out), else ``single``
+alone (a Gaia2 sweep, L0 only: ``single_baseline``; its one bug is the request, #1, and a Gaia2
+sweep has no replayed fix times, so ``response_time``, ``response_cdf`` and ``eta`` have nothing
+to draw). Writes six figures, each with the table it draws (``<name>.csv``):
 
 1. ``response_time``: median seconds from a bug being sent to the first reply the user saw
    (``user_reply_sec``; not the session's first bug), per model, level and setting. A bug never
@@ -39,12 +42,14 @@ from ..analysis.final import counted
 from ..analysis.interactivity import _median_censored
 from ..analysis.levels import setting_level
 
-SETTINGS = ["background_hinted", "manager_background", "manager_owner"]
+SETTINGS = ["background_hinted", "manager_background", "manager_owner"]  # the final study's
+ALONE = ["single"]  # one agent alone (the Gaia2 sweeps' setting): drawn when no setting of SETTINGS ran
 SETTING_LABEL = {"background_hinted": "Orchestrator + subagents", "manager_background": "Subagents only",
-                 "manager_owner": "Subagents only (owner)"}
+                 "manager_owner": "Subagents only (owner)", "single": "Single agent"}
 LEVELS = {"L0": "L0 bugs", "L1": "L1 + ETA", "L2": "L2 + questions"}  # levels.setting_level's; no urgent tier (L3)
-SETTING_SHORT = {"background_hinted": "Orch + sub", "manager_background": "Sub only", "manager_owner": "Owner"}
-MARKERS = {"background_hinted": "o", "manager_background": "s", "manager_owner": "D", "isolated": "*",
+SETTING_SHORT = {"background_hinted": "Orch + sub", "manager_background": "Sub only", "manager_owner": "Owner",
+                 "single": "Single"}
+MARKERS = {"background_hinted": "o", "manager_background": "s", "manager_owner": "D", "single": "^", "isolated": "*",
            "isolated_capped": "*"}  # experiment 1's points (analysis.final)
 # the columns each table is read with (calls.csv and tools.csv have hundreds of thousands of rows)
 COLUMNS = {"messages": ["condition", "trial_name", "valid", "kind", "index", "user_reply_sec", "reply_sec", "fixed"],
@@ -53,27 +58,43 @@ COLUMNS = {"messages": ["condition", "trial_name", "valid", "kind", "index", "us
            "calls": ["condition", "trial_name", "valid", "role", "t_start", "t_end"],
            "tools": ["condition", "trial_name", "valid", "role", "name", "t_start", "t_end"],
            "episodes": ["condition", "trial_name", "valid", "invalid_reason", "wall_clock_sec"]}
-COLORS = {"background_hinted": "#3a6fb0", "manager_background": "#c4571f", "manager_owner": "#d9a634"}
+COLORS = {"background_hinted": "#3a6fb0", "manager_background": "#c4571f", "manager_owner": "#d9a634",
+          "single": "#4f8a5b"}
 WALL = 1800.0
 
 
 def _read(d: Path, name: str, keep: set[str] | None, required: bool = True) -> pd.DataFrame:
-    """A table's rows of the counted trials (``keep``; None: every row) in the plotted cells."""
+    """A table's rows of the counted trials (``keep``; None: every row) in the plotted cells. An empty table (the
+    analysis writes one as a bare newline) has no rows; a column the table lacks (``user_reply_sec`` without bug
+    rows) is empty."""
     path = d / f"{name}.csv"
     if not path.is_file():
         if required:
             raise SystemExit(f"[FAIL] {path} not found: run scripts/analyze.sh on that sweep first")
         return pd.DataFrame(columns=COLUMNS[name])
-    df = pd.read_csv(path, usecols=lambda c: c in COLUMNS[name], low_memory=False)
+    try:
+        df = pd.read_csv(path, usecols=lambda c: c in COLUMNS[name], low_memory=False)
+    except pd.errors.EmptyDataError:
+        df = pd.DataFrame(columns=COLUMNS[name])
+    for c in COLUMNS[name]:
+        if c not in df:
+            df[c] = np.nan
     if keep is not None:
         df = df[df["trial_name"].isin(keep)]
     sl = df["condition"].map(setting_level)
     df = df.assign(setting=sl.str[0], level=sl.str[1])
-    return df[df["setting"].isin(SETTINGS) & df["level"].isin(LEVELS)]
+    return df[df["setting"].isin(SETTINGS + ALONE) & df["level"].isin(LEVELS)]
+
+
+def _drawn(df: pd.DataFrame) -> list[str]:
+    """The settings drawn, a slot each (a setting without rows leaves its slot empty): ``SETTINGS`` when ``df`` has
+    one of them, else ``ALONE`` (a sweep of one agent alone, as the Gaia2 sweeps)."""
+    return SETTINGS if df["setting"].isin(SETTINGS).any() else ALONE
 
 
 def load(models: dict[str, Path]) -> dict[str, pd.DataFrame]:
-    """Every model's tables, concatenated with a ``model`` column. The valid sessions and those that
+    """Every model's tables, concatenated with a ``model`` column, in the settings drawn (``_drawn`` of the
+    sessions). The valid sessions and those that
     failed (``analysis.final.counted``: a provider error or an agent crash), which count as failures: their bugs are
     not fixed and the requests they never answered count as never answered."""
     out: dict[str, list[pd.DataFrame]] = {}
@@ -87,7 +108,9 @@ def load(models: dict[str, Path]) -> dict[str, pd.DataFrame]:
                 df["fixed"] = _flag(df, "fixed") & ~df["trial_name"].isin(failed)
                 df["lost"] = df["trial_name"].isin(failed)
             out.setdefault(name, []).append(df)
-    return {k: pd.concat(v, ignore_index=True) for k, v in out.items()}
+    tables = {k: pd.concat(v, ignore_index=True) for k, v in out.items()}
+    drawn = _drawn(tables["episodes"])
+    return {k: v[v["setting"].isin(drawn)] for k, v in tables.items()}
 
 
 def _never(median: float, n: int) -> bool:
@@ -128,7 +151,8 @@ def _bars(ax, table: pd.DataFrame, value: str, models: list[str], ylabel: str, l
     fitted to the data, and a median that is never (NaN with rows) drawn hatched up to the top. With
     ``extra``, a dashed outline of that column's height stacked on each bar. ``big``: larger text (a
     full-width paper figure). Returns the x extent used."""
-    width, x0 = 0.8 / len(SETTINGS), 0
+    settings = _drawn(table)
+    width, x0 = 0.8 / len(settings), 0
     ticks, labels = [], []
     top = None
     if log:
@@ -139,7 +163,7 @@ def _bars(ax, table: pd.DataFrame, value: str, models: list[str], ylabel: str, l
         levels = [lv for lv in LEVELS if ((table["model"] == m) & (table["level"] == lv)).any()]
         first = len(ticks)
         for lv in levels:
-            for j, s in enumerate(SETTINGS):
+            for j, s in enumerate(settings):
                 r = table[(table["model"] == m) & (table["level"] == lv) & (table["setting"] == s)]
                 if r.empty:
                     continue
@@ -154,7 +178,7 @@ def _bars(ax, table: pd.DataFrame, value: str, models: list[str], ylabel: str, l
                     if extra and float(r[extra].iloc[0]) > 0:
                         ax.bar(x, float(r[extra].iloc[0]), width, bottom=v, fill=False, edgecolor=COLORS[s],
                                linestyle="--", linewidth=1)
-            ticks.append(x0 + width * (len(SETTINGS) - 1) / 2)
+            ticks.append(x0 + width * (len(settings) - 1) / 2)
             labels.append(lv)
             x0 += 1
         if len(ticks) > first:
@@ -167,7 +191,7 @@ def _bars(ax, table: pd.DataFrame, value: str, models: list[str], ylabel: str, l
         ax.set_ylim(lo, top)
     ax.set_ylabel(ylabel, fontsize=11 if big else None)
     if legend:
-        _legend(ax, extra=extra is not None and bool((table[extra] > 0).any()), big=big)
+        _legend(ax, settings, extra=extra is not None and bool((table[extra] > 0).any()), big=big)
     return x0 - 0.5
 
 
@@ -194,9 +218,9 @@ def _two_rows(tab: pd.DataFrame, value: str, models: list[str], ylabel: str, tit
     plt.close(fig)
 
 
-def _legend(ax, extra: bool = False, big: bool = False) -> None:
+def _legend(ax, settings: list[str], extra: bool = False, big: bool = False) -> None:
     from matplotlib.patches import Patch
-    handles = [_patch(s) for s in SETTINGS]
+    handles = [_patch(s) for s in settings]
     if extra:
         handles.append(Patch(fill=False, edgecolor="dimgrey", linestyle="--", label="bugs in lost sessions"))
     ax.legend(handles=handles, fontsize=11 if big else 7, loc="lower center", bbox_to_anchor=(0.5, 1.0),
@@ -213,6 +237,8 @@ def response_time(t: dict[str, pd.DataFrame], models: list[str], out: Path) -> p
     bugs = m[(m["kind"] == "bug") & (m["index"] > 0)]
     tab = bugs.groupby(["model", "setting", "level"])["user_reply_sec"].agg(
         median_sec=_median_censored, replied_frac=lambda v: v.notna().mean(), n="size").reset_index()
+    if tab.empty:  # no bug after the first: no figure
+        return tab
     _two_rows(tab, "median_sec", models, "median s to first reply\n(log; hatched: never)",
               "Time to the first reply to a bug (L1: + ETA requests, L2: + questions)", out / "response_time.png",
               log=True)
@@ -226,6 +252,8 @@ def bugs_fixed(t: dict[str, pd.DataFrame], models: list[str], out: Path) -> pd.D
     tab = bugs.groupby(["model", "setting", "level"]).agg(
         fixed_frac=("fixed", "mean"), n_fixed=("fixed", "sum"), n=("fixed", "size"),
         lost_frac=("lost", "mean")).reset_index()
+    if tab.empty:  # no bug: no figure
+        return tab
     _two_rows(tab, "fixed_frac", models, "share of bugs fixed", "Bugs fixed at the end of the session",
               out / "bugs_fixed.png", extra="lost_frac",
               ylim=(max(0.0, float(tab["fixed_frac"].min()) - 0.1),
@@ -256,16 +284,17 @@ def eta(t: dict[str, pd.DataFrame], models: list[str], out: Path) -> pd.DataFram
 
     # 1. the overestimation factor
     fig, ax = plt.subplots(figsize=(max(6, 2.6 * len(models)), 4.2))
-    width = 0.8 / len(SETTINGS)
+    settings = _drawn(e)
+    width = 0.8 / len(settings)
     ratios = e["ratio"].dropna()
     lo, hi = _log_limits(list(ratios) + [1.0], pad=1.8)
     for i, mname in enumerate(models):
         d = e[e["model"] == mname]
-        for j, s in enumerate(SETTINGS):
+        for j, s in enumerate(settings):
             r = d.loc[(d["setting"] == s), "ratio"].dropna()
             if r.empty:
                 continue
-            x = i + (j - (len(SETTINGS) - 1) / 2) * width
+            x = i + (j - (len(settings) - 1) / 2) * width
             ax.boxplot(r, positions=[x], widths=width * 0.8, showfliers=False, patch_artist=True,
                        boxprops={"facecolor": COLORS[s], "alpha": 0.35, "edgecolor": COLORS[s]},
                        medianprops={"color": COLORS[s], "lw": 1.5}, whiskerprops={"color": COLORS[s]},
@@ -284,7 +313,7 @@ def eta(t: dict[str, pd.DataFrame], models: list[str], out: Path) -> pd.DataFram
     ax.set_xlim(-0.6, len(models) - 0.4)
     ax.set_xticks(range(len(models)), models, fontsize=8)
     ax.set_ylabel("estimate / actual time to fix (log; >1: overestimated)")
-    _legend(ax)
+    _legend(ax, settings)
     fig.suptitle("How far the ETAs are off (bugs fixed in the session)", fontsize=9)
     _save(fig, out / "eta.png")
 
@@ -294,7 +323,7 @@ def eta(t: dict[str, pd.DataFrame], models: list[str], out: Path) -> pd.DataFram
         d = e[e["model"] == mname]
         xlo, xhi = 0.0, float(d["predicted_min"].max()) * 1.1 + 0.5  # estimates span a few minutes: linear
         ylo, yhi = _log_limits(d["actual_min"], pad=1.5, floor=1 / 60)
-        for s in SETTINGS:
+        for s in settings:
             x = d[d["setting"] == s]
             for never, marker in ((False, "o"), (True, "^")):
                 y = x[x["never_fixed"] == never]
@@ -308,7 +337,7 @@ def eta(t: dict[str, pd.DataFrame], models: list[str], out: Path) -> pd.DataFram
         ax.set_title(mname, fontsize=9)
         ax.set_xlabel("estimate (min)")
     axes[0][0].set_ylabel("actual minutes to fix (log)\n(triangles: never fixed, at session end)")
-    fig.legend(handles=[_patch(s) for s in SETTINGS], fontsize=7, loc="lower center", ncol=len(SETTINGS), frameon=False)
+    fig.legend(handles=[_patch(s) for s in settings], fontsize=7, loc="lower center", ncol=len(settings), frameon=False)
     fig.subplots_adjust(bottom=0.22, wspace=0.35)
     _save(fig, out / "eta_scatter.png", tight=False)
     eta_vs_fix(e, models, out)
@@ -439,6 +468,8 @@ def eta_hist(e: pd.DataFrame, models: list[str], out: Path) -> None:
 def response_cdf(t: dict[str, pd.DataFrame], models: list[str], out: Path) -> pd.DataFrame:
     m = t["messages"]
     bugs = m[(m["kind"] == "bug") & (m["index"] > 0)]
+    if bugs.empty:  # no bug after the first: no figure
+        return pd.DataFrame()
     replied = pd.to_numeric(bugs["user_reply_sec"], errors="coerce").dropna()
     lo, hi = _log_limits(list(replied), pad=1.3, floor=0.5)
     hi = min(hi, WALL)
@@ -447,7 +478,7 @@ def response_cdf(t: dict[str, pd.DataFrame], models: list[str], out: Path) -> pd
     plt = pyplot()
     fig, axes = plt.subplots(1, len(models), figsize=(4 * len(models), 3.5), squeeze=False, sharey=True)
     for ax, mname in zip(axes[0], models):
-        for s in SETTINGS:
+        for s in _drawn(bugs):
             v = pd.to_numeric(bugs[(bugs["model"] == mname) & (bugs["setting"] == s)]["user_reply_sec"], errors="coerce")
             if v.empty:
                 continue
@@ -492,11 +523,14 @@ def orchestrator_time(t: dict[str, pd.DataFrame], models: list[str], out: Path) 
         ep[f"{c}_frac"] = (ep[f"{c}_sec"] / ep["wall_clock_sec"]).clip(0, 1)
     ep["other_frac"] = (1 - ep["llm_frac"] - ep["tool_frac"]).clip(lower=0)
     tab = ep.groupby(["model", "setting"])[["llm_frac", "tool_frac", "other_frac"]].mean().reset_index()
+    if tab.empty:  # no session in a plotted cell: no figure
+        return tab
     plt = pyplot()
     fig, ax = plt.subplots(figsize=(max(6, 2.5 * len(models)), 4))
     x, ticks, labels = 0, [], []
+    settings = _drawn(tab)
     for mname in models:
-        for s in SETTINGS:
+        for s in settings:
             r = tab[(tab["model"] == mname) & (tab["setting"] == s)]
             if r.empty:
                 continue
@@ -508,7 +542,7 @@ def orchestrator_time(t: dict[str, pd.DataFrame], models: list[str], out: Path) 
             ticks.append(x)
             labels.append(SETTING_SHORT[s])
             x += 1
-        ax.text(x - 1 - (len(SETTINGS) - 1) / 2, -0.14, mname, transform=ax.get_xaxis_transform(), ha="center",
+        ax.text(x - 1 - (len(settings) - 1) / 2, -0.14, mname, transform=ax.get_xaxis_transform(), ha="center",
                 fontsize=8, fontweight="bold")
         x += 0.5
     ax.set_xticks(ticks, labels, fontsize=7)
@@ -539,9 +573,10 @@ def question_vs_bug(t: dict[str, pd.DataFrame], models: list[str], out: Path) ->
     lo, hi = _log_limits(tab["median_sec"])
     top = hi * 2.5
     fig, axes = plt.subplots(1, len(models), figsize=(max(6.5, 4 * len(models)), 4.2), squeeze=False, sharey=True)
+    settings = _drawn(tab)
     for ax, mname in zip(axes[0], models):
         ax.set_yscale("log")
-        for j, s in enumerate(SETTINGS):
+        for j, s in enumerate(settings):
             for k, (kind, alpha) in enumerate((("bug", 1.0), ("question", 0.5))):
                 r = tab[(tab["model"] == mname) & (tab["setting"] == s) & (tab["kind"] == kind)]
                 if r.empty:
@@ -556,7 +591,7 @@ def question_vs_bug(t: dict[str, pd.DataFrame], models: list[str], out: Path) ->
                 if frac < 1 and not never:
                     label += f"\n{frac:.0%}"
                 ax.annotate(label, (xpos, height), ha="center", va="bottom", fontsize=6)
-        ax.set_xticks(range(len(SETTINGS)), [SETTING_SHORT[s] for s in SETTINGS], fontsize=7)
+        ax.set_xticks(range(len(settings)), [SETTING_SHORT[s] for s in settings], fontsize=7)
         ax.set_title(mname, fontsize=9)
         ax.set_ylim(lo, top * 1.6)
     axes[0][0].set_ylabel("median s to first reply (log)")
@@ -591,8 +626,9 @@ def main(argv: list[str] | None = None) -> int:
     tables = load(models)
     a.out.mkdir(parents=True, exist_ok=True)
     for fig in FIGURES:
-        fig(tables, list(models), a.out).to_csv(a.out / f"{fig.__name__}.csv", index=False)
-        print(f"[OK] {a.out / fig.__name__}.png")
+        tab = fig(tables, list(models), a.out)
+        tab.to_csv(a.out / f"{fig.__name__}.csv", index=False)
+        print(f"[OK] {a.out / fig.__name__}.png" if len(tab) else f"[SKIP] {a.out / fig.__name__}.png: nothing to plot")
     return 0
 
 

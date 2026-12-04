@@ -1,7 +1,8 @@
 """The analysis tables: one row per trial (episodes), per record (calls, tools, dispatches,
 arbitrations) and per (sweep, condition), plus the summary and the delegation gate; for
 interactive sessions per hint and message, and for the levels experiment per replayed bug fix
-(fixes), estimate, status-check pair, urgent bug and (sweep, setting, level) (``levels.py``)."""
+(fixes), estimate, status-check pair, urgent bug and (sweep, setting, level) (``levels.py``); for
+Gaia2 sessions per session and (sweep, condition) (``gaia2.py``)."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import pandas as pd
 from ..config import SCOPES, STRATEGIES
 from ..cot_clock import STAMP_LIKE
 from . import estimates, fixes
+from .gaia2 import gaia2_conditions, gaia2_rows, is_gaia2
 from .fairplay import tool_flags
 from .interactivity import condition_table as interactivity_table
 from .interactivity import hint_rows, position_table
@@ -189,7 +191,8 @@ def build_tables(trials: list[Trial], prices: dict) -> dict[str, pd.DataFrame]:
     """Every table. The levels tables (fixes, estimates, status_pairs, eta: the estimates per
     (sweep, condition), urgency, levels) are empty without replies, replayed fix times
     (``fix-times``) or levels conditions; the question rows of ``messages`` gain
-    ``levels.QUESTION_COLUMNS``."""
+    ``levels.QUESTION_COLUMNS``. With a Gaia2 session among the trials, also ``gaia2`` and
+    ``gaia2_conditions`` (``gaia2.py``); without one there are no such tables."""
     eps = [episode_row(t, prices) for t in trials]
     recs: dict[str, list[dict]] = {"calls": [], "tools": [], "dispatches": [], "arbitrations": []}
     timing: dict[str, list[dict]] = {"fixes": [], "estimates": [], "status_pairs": []}
@@ -220,6 +223,9 @@ def build_tables(trials: list[Trial], prices: dict) -> dict[str, pd.DataFrame]:
     tables["eta"] = estimates.estimate_table(tables["estimates"], tables["status_pairs"])
     tables["levels"] = level_table(episodes, messages, tables["estimates"], tables["status_pairs"], bugs,
                                    tables["urgency"])
+    if any(is_gaia2(t) for t in trials):
+        tables["gaia2"] = gaia2_rows(trials)
+        tables["gaia2_conditions"] = gaia2_conditions(tables["gaia2"])
     return tables
 
 

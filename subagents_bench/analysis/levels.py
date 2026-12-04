@@ -12,7 +12,9 @@ event-clock condition (swe_interactive_cot_events: ``interactive.cot_clock_mode:
 ``<setting>_cot_event_<clock>`` at L2 (``manager_owner (utc event clock)``; a level suffix before ``_cot_event_``
 sets its level as for the interval clock). :func:`clock_of` gives a condition's base setting, the clock's harness
 (``interval``, ``event``, or None without a clock) and the clock (``session``, ``utc``, ``blank``, the event clock's
-``labels`` (its lines without their times), or None). Other
+``labels`` (its lines without their times), or None). The Gaia2 sweeps' conditions are one agent alone, setting
+``single``, at L0 only (a Gaia2 session sends only the scenario's own messages: no L1 or L2): ``single_baseline``,
+``single_baseline_cot_event_utc`` and ``single_baseline_cot_event_blank`` (``single (utc event clock)``). Other
 conditions have neither and are left out of ``urgency.csv`` and ``levels.csv``. Everything groups
 by sweep too, so two runs of a level in different sweeps (the two baselines; the no-clock ``<setting>_questions``
 of final_levels and of the event batch) never pool. Times

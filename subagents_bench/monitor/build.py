@@ -114,7 +114,14 @@ LEVELS_NOTE = ("<p>By level: each setting's levels, one row each, so a step down
 DOC_HEAD = ('<!doctype html>\n<html lang="en">\n<meta charset="utf-8">\n'  # a page other than index.html: the host
             '<meta name="viewport" content="width=device-width, initial-scale=1">\n')  # wraps only index.html
 KIND_LABEL = {"bug": "Bug", "question": "Question", "status": "Status check"}
+KIND_ORDER = {"question": 0, "status": 1, "bug": 2}  # the timeline's drawing order: the bugs on top
 esc = html.escape
+
+
+def kind_label(kind: str) -> str:
+    """A message kind's label (``KIND_LABEL``); any other kind (a change of plan's cancel or undo) by its name,
+    escaped."""
+    return KIND_LABEL.get(kind) or esc(str(kind).replace("_", " ").capitalize())
 
 
 # --- the sweep's design -------------------------------------------------------------------------
@@ -184,8 +191,10 @@ class Sweep:
     @property
     def n_bugs(self) -> int:
         """The bugs a session is sent: ``max_hints``, or as many as fit in it (``hints.n_slots``: one
-        every ``interval_sec`` below the wall clock), e.g. 4 of 6 in the levels smoke's 2 minutes."""
-        return min(int(self.icfg["max_hints"]), max(1, math.ceil(self.wall / self.interval - 1e-9)))
+        every ``interval_sec`` below the wall clock), e.g. 4 of 6 in the levels smoke's 2 minutes; ``max_hints``
+        null (as many as fit) or no interval: those that fit (1 without an interval)."""
+        fit = max(1, math.ceil(self.wall / self.interval - 1e-9)) if self.icfg.get("interval_sec") else 1
+        return fit if self.icfg.get("max_hints") is None else min(int(self.icfg["max_hints"]), fit)
 
     @property
     def n_sessions(self) -> int:
@@ -636,10 +645,9 @@ class Monitor:
                      f'</title></rect>')
             if rp.get("done"):
                 p.append(f'<circle cx="{xr:.1f}" cy="{Y["reply"] - 11}" r="2.6" class="r-{esc(kind)}"/>')
-        order = {"question": 0, "status": 1, "bug": 2}  # user messages, the bugs on top
-        for r in sorted(sent, key=lambda r: order[r["kind"]]):
+        for r in sorted(sent, key=lambda r: KIND_ORDER.get(r["kind"], -1)):  # user messages, the bugs on top
             xa, y, mid = x(r["t_ready_sec"]), Y["user"], r["msg_id"]
-            tip = f'#{mid} {KIND_LABEL[r["kind"]].lower()} at {clock(r["t_ready_sec"])}'
+            tip = f'#{mid} {kind_label(r["kind"]).lower()} at {clock(r["t_ready_sec"])}'
             if r["kind"] == "question":
                 cls = "q" if r["reply_sec"] is not None else "q open"
                 p.append(f'<path d="M{xa:.1f} {y - 6} l6 6 l-6 6 l-6 -6 z" class="{cls}"><title>{tip}: '
@@ -710,7 +718,7 @@ class Monitor:
                            f'</td><td class="num">{clock(r.get("edit_sec"))}</td><td>{message_cell(r)}</td>'
                            f'<td>{verdict_cell(r, s)}</td></tr>')
                 continue
-            kind = KIND_LABEL[r["kind"]] + (' <span class="tag">urgent</span>' if r["urgent"] else "")
+            kind = kind_label(r["kind"]) + (' <span class="tag">urgent</span>' if r["urgent"] else "")
             trs.append(f'<tr class="k-{r["kind"]}"><td class="num">#{r["msg_id"]}</td><td>{kind}</td>'
                        f'<td class="num">{clock(r["t_ready_sec"])}</td><td class="num">{clock(r["delivery_sec"])}</td>'
                        f'<td class="num">{clock(r["reply_sec"])}</td>'
