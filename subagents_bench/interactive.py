@@ -150,12 +150,6 @@ GAIA2_REPLY_SPEC = ToolSpec(
         "text": {"type": "string", "description": "The message."}},
      "required": ["to", "text"]},
 )
-# interactive.clock_tool (docs/DESIGN.md, *Clock tool*): the session time when the model asks for it
-CLOCK_SPEC = ToolSpec(
-    "clock",
-    "The time since the session started, like [3:12 elapsed]. Call it at any time; it only reads the time.",
-    {"type": "object", "properties": {}, "required": []},
-)
 POLL_SEC = 0.5  # a wait also wakes this often to notice the stop event
 JOIN_SEC = 30.0  # for the background subagents to unwind after a stop
 ELIDED = "[elided to keep the conversation within its size limit: {n} characters of older tool output]"
@@ -184,8 +178,7 @@ class InteractiveOrchestrator(Orchestrator):
         if self.world is not None:
             reply, wait = GAIA2_REPLY_SPEC, GAIA2_WAIT_SPEC
         self.specs = specs + ([STOP_SPEC] if self.background and config.subagent.stop_tool else []) + [wait] + \
-            ([reply] if self.icfg.replies else []) + ([SET_TIMER_SPEC] if self.icfg.self_timer else []) + \
-            ([CLOCK_SPEC] if self.icfg.clock_tool else [])
+            ([reply] if self.icfg.replies else []) + ([SET_TIMER_SPEC] if self.icfg.self_timer else [])
         self.sent: dict[int, Hint] = {}  # delivered messages by id, for `reply`
         self.answered: set[int] = set()  # ids replied to
         if self.world is not None:
@@ -216,7 +209,7 @@ class InteractiveOrchestrator(Orchestrator):
         self._events_lock = threading.Lock()
         self._taken: list[tuple[float, str]] = []  # the last call's events, put back if a message interrupt drops it
         self._tool_names: set[str] = set()
-        # the time on the chat endpoint (config.time_channel): tool_event, clock_tool, msg_interval, or None
+        # the time on the chat endpoint (config.time_channel): tool_event, msg_interval, or None
         self.time_channel = time_channel(self.icfg)
         self._call_state: dict[str, Any] = {}  # this step's call: its time channel's fields
         # the tool clock (tool_event)
@@ -229,9 +222,6 @@ class InteractiveOrchestrator(Orchestrator):
         self._t_stop: float | None = None  # when the last time interrupt stopped its call
         self._time_sent: tuple[str, int] | None = None  # the time message this step delivered, and its ticks
         self.n_time_wait_ends = 0  # waits a tick ended
-        # the clock tool (clock_tool): its results since the last call, and in this step
-        self._clock_sent = 0
-        self._step_clock_calls = 0
 
     # -- the session -------------------------------------------------------------------------
 
@@ -343,12 +333,11 @@ class InteractiveOrchestrator(Orchestrator):
 
     def _start_time_channel(self) -> None:
         """The time on the chat endpoint, from the session's start: the system prompt's paragraph, and the tool
-        records that give each result's lines (the tool clock) or the ticks (the time interrupt); the clock tool
-        needs nothing more (its tool is in the specs)."""
+        records that give each result's lines (the tool clock) or the ticks (the time interrupt)."""
         if self.time_channel == "tool_event":
             self._tool_names = {s.name for s in self.specs}
             self.rec.add_tool_listener(self._on_tool_time)
-        elif self.time_channel == "msg_interval":
+        else:
             self.ticks = Ticks(self.t0, self.icfg.time_interrupt_every_sec)
         self.system += time_channel_note(self.time_channel, self.t0, self.icfg.time_interrupt_every_sec)
 
@@ -409,10 +398,6 @@ class InteractiveOrchestrator(Orchestrator):
             self._call_state = {"time_channel": self.time_channel, "n_time_lines": len(sent),
                                 "time_events": [{"t": round(t, 3), "event": label} for t, label in sent]}
             return opts
-        if self.time_channel == "clock_tool":
-            sent, self._clock_sent = self._clock_sent, 0
-            self._call_state = {"time_channel": self.time_channel, "n_time_lines": sent}
-            return opts
         capped = self.time_in_row >= self.icfg.time_interrupt_max_in_row
         self._call_state = {"time_channel": self.time_channel, "n_time_lines": int(self._time_sent is not None),
                             "time_message": self._time_sent[0] if self._time_sent else None,
@@ -447,16 +432,12 @@ class InteractiveOrchestrator(Orchestrator):
 
     def _step_fields(self) -> dict[str, Any]:
         """The time channel's steps.jsonl fields: the tool clock's lines written into the step's tool results; the
-        clock tool's calls in the step; the time interrupt's message delivered before the step's call and the ticks it
-        stood for."""
+        time interrupt's message delivered before the step's call and the ticks it stood for."""
         if self.time_channel is None:
             return {}
         if self.time_channel == "tool_event":
             n, self._step_tool_lines = self._step_tool_lines, 0
             return {"n_tool_time_lines": n}
-        if self.time_channel == "clock_tool":
-            n, self._step_clock_calls = self._step_clock_calls, 0
-            return {"n_clock_calls": n}
         sent, self._time_sent = self._time_sent, None
         return {"time_message": sent[0] if sent else None, "n_ticks": sent[1] if sent else 0}
 
@@ -824,8 +805,6 @@ class InteractiveOrchestrator(Orchestrator):
             return self.rec.tool(self.who, step, call_id, tc, lambda: self._reply(tc.arguments, step))
         if tc.name == "set_timer" and self.icfg.self_timer:
             return self.rec.tool(self.who, step, call_id, tc, lambda: self._set_timer(tc.arguments))
-        if tc.name == "clock" and self.icfg.clock_tool:
-            return self.rec.tool(self.who, step, call_id, tc, self._clock)
         if tc.name == "stop_subagents" and self.background and self.cfg.subagent.stop_tool:
             return self.rec.tool(self.who, step, call_id, tc, lambda: self._stop_subagents(tc.arguments))
         if tc.name != "wait":
@@ -842,13 +821,6 @@ class InteractiveOrchestrator(Orchestrator):
             return ToolOutput(WAIT_RESULT.format(sec=time.time() - t))
 
         return self.rec.tool(self.who, step, call_id, tc, wait)
-
-    def _clock(self) -> ToolOutput:
-        """``clock()``: the time since the session started, "[3:12 elapsed]" (the clock tool; any arguments are
-        ignored)."""
-        self._clock_sent += 1
-        self._step_clock_calls += 1
-        return ToolOutput(self._stamp(time.time()))
 
     def _reply(self, args: dict, step: int) -> ToolOutput:
         to = _message_id(args.get("to"))
