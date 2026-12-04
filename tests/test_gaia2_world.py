@@ -226,6 +226,31 @@ def test_gaia2_judge_finds_the_task_from_the_spec_root_and_stops_on_billing(emai
     assert json.loads((trial / "verifier" / "eval.json").read_text())["subtasks"][0]["resolved"] is True
 
 
+def test_an_empty_argument_is_judged_as_given(email_scenario):
+    """A session's call with "" for an argument that is not optional (a search for "", as a session made): ARE's
+    import of a trace refuses it, so the saved events would not judge again; ours keeps it, and the verdict is the
+    one without the call (a read the judge does not compare)."""
+    from are.simulation.data_handler.importer import JsonScenarioImporter
+    from subagents_bench.gaia2.judge import completed_events, judge_events
+    sj, exported = email_scenario
+    out = copy.deepcopy(exported)
+    (email,) = calls(out, "send_email")
+    search = copy.deepcopy(email)
+    search["event_id"] = "Event-AGENT-search-empty"
+    search["action"].update(action_id="search-empty", function="search_emails", operation_type="READ",
+                            args=[{"name": "query", "value": "", "value_type": "str"},
+                                  {"name": "folder_name", "value": None, "value_type": "Optional[str]"}])
+    out["events"].insert(out["events"].index(email), search)
+    apps = {a["name"]: a["class_name"] for a in json.loads(sj)["apps"]}
+    with pytest.raises(ValueError, match="cannot be None or empty"):
+        JsonScenarioImporter.map_event(search, apps)
+    (got,) = [e for e in completed_events(sj, out) if e.event_id == search["event_id"]]
+    assert got.action.args == {"query": "", "folder_name": None}
+    v, before = judge_events(sj, out), judge_events(sj, exported)
+    assert v["error"] is None and v["success"] is True
+    assert {k: x for k, x in v.items() if k != "judged_at"} == {k: x for k, x in before.items() if k != "judged_at"}
+
+
 # -- turns ----------------------------------------------------------------------------------------
 
 

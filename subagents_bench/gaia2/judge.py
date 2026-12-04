@@ -73,15 +73,32 @@ def llm_judge_config(client: Any) -> Any:
 
 def completed_events(scenario_json: str | bytes, exported: dict[str, Any]) -> list[Any]:
     """The completed events of ``gaia2_events.json`` as ARE's ``CompletedEvent`` objects (ARE's own import of a
-    trace's completed events)."""
+    trace's completed events, but an argument given as "" or None stays as given: :func:`_map_event`)."""
     from are.simulation.apps import SystemApp
     from are.simulation.apps.agent_user_interface import AgentUserInterface
-    from are.simulation.data_handler.importer import JsonScenarioImporter
     from are.simulation.types import CompletedEvent
     apps = {a["name"]: a["class_name"] for a in json.loads(scenario_json)["apps"]}
     apps["SystemApp"] = SystemApp.__name__
     apps["AgentUserInterface"] = AgentUserInterface.__name__
-    return [CompletedEvent.from_dict(JsonScenarioImporter.map_event(e, apps)) for e in exported["events"]]
+    return [CompletedEvent.from_dict(_map_event(e, apps)) for e in exported["events"]]
+
+
+def _map_event(event: dict[str, Any], apps: dict[str, str]) -> dict[str, Any]:
+    """ARE's import of one exported event (``JsonScenarioImporter.map_event``), with each argument it would refuse
+    kept as it was given: "" or None for a type that is not optional, such as a search for "", which ARE's import
+    reads as a missing value although the session made the call."""
+    from are.simulation.data_handler.importer import JsonScenarioImporter
+    from are.simulation.scenarios.scenario import Scenario
+    args = (event.get("action") or {}).get("args") or []
+    kept = {a["name"]: a["value"] for a in args if a.get("value") in (None, "") and a.get("value_type")
+            and not Scenario._type_allows_none(a["value_type"])}
+    if not kept:
+        return JsonScenarioImporter.map_event(event, apps)
+    rest = [a for a in args if a["name"] not in kept]
+    mapped = JsonScenarioImporter.map_event({**event, "action": {**event["action"], "args": rest}}, apps)
+    parsed = mapped["action"]["args"]
+    mapped["action"]["args"] = {a["name"]: kept[a["name"]] if a["name"] in kept else parsed[a["name"]] for a in args}
+    return mapped
 
 
 def judge_events(scenario_json: str | bytes, exported: dict[str, Any], judge_config: Any = None, kind: str = "llm",
