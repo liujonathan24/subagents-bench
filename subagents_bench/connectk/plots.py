@@ -403,11 +403,13 @@ def _budget_panel(ax: Any, rows: list[dict[str, Any]], key: str, conds: list[str
 
 
 def fig_budget(plt: Any, rows: list, conds: list[str]) -> Any:
-    """Held-out score, the share of the budget used, and the CPU busy share, against the budget."""
+    """Held-out score, the share of the budget used, and the CPU busy share while the session ran (the sampler
+    stops when the session ends: idle_cpu is over the session, not the budget), against the budget."""
     for r in rows:
         r["used_share"] = min(1.0, r["t_end"] / r["wall"]) if r["t_end"] else None
         r["busy"] = 1 - r["idle_cpu"] if r["idle_cpu"] is not None else None
-    panels = [("heldout", "Held-out score"), ("used_share", "Share of the budget used"), ("busy", "CPU busy share")]
+    panels = [("heldout", "Held-out score"), ("used_share", "Share of the budget used"),
+              ("busy", "CPU busy share in the session")]
     fig, axes = plt.subplots(1, 3, figsize=(18, 5))
     for ax, (key, title) in zip(axes, panels):
         _budget_panel(ax, rows, key, conds)
