@@ -16,11 +16,15 @@ sets its level as for the interval clock). :func:`clock_of` gives a condition's 
 *Tool clock*) is ``<setting>[_<suffix>]_tool_event_<clock>`` (harness ``tool_event``: the event clock's lines in the
 tool results), setting ``(session event clock, tool results)``; the time interrupt (*Time interrupt*) is
 ``<setting>[_<suffix>]_msg_<clock>`` (harness ``msg_interval``: the time as a user message every X seconds), setting
-``(session clock, user message)``. The Gaia2 sweeps' conditions are one agent alone, setting
-``single``, at L0 only (a Gaia2 session sends no message of ours that asks for anything: no L1 or L2):
-``single_baseline``, ``single_baseline_cot_event_session`` (``single (session event clock)``) and
-``single_baseline_tool_event_session`` (``single (session event clock, tool results)``). Other
-conditions have neither and are left out of ``urgency.csv`` and ``levels.csv``. Everything groups
+``(session clock, user message)``. The Gaia2 sweeps' conditions are one agent alone at L0 only (a Gaia2 session
+sends no message of ours that asks for anything but the hurry-up, whose arms have no level: no L1 or L2): setting
+``single`` for ``single_baseline``,
+``single_baseline_cot_event_session`` (``single (session event clock)``), ``single_baseline_tool_event_session``
+(``single (session event clock, tool results)``) and ``single_baseline_msg_session`` (``single (session clock, user
+message)``), and setting ``single_noclock`` for ``single_noclock_baseline`` and its clock arms (``single_noclock
+(session event clock)``, ...). The hurry-up's ``single_wait_cap`` and ``single_noclock_wait_cap``, the interrupt
+smoke's ``single_baseline_msg_session_every<X>`` and other conditions have neither and are left out of
+``urgency.csv`` and ``levels.csv``. Everything groups
 by sweep too, so two runs of a level in different sweeps (the two baselines; the no-clock ``<setting>_questions``
 of final_levels and of the event batch) never pool. Times
 are seconds after the message was sent unless named ``*_session_sec``.

@@ -4,8 +4,8 @@ A session writes ``gaia2_events.json`` (its world's completed events, as ARE exp
 ARE's judge without its LLM checks (``judge: "hard"``). :func:`judge_events` judges the saved events again offline,
 by default with Gaia2's official judge (``GraphPerEventJudgeConfig``: the same hard checks, plus its LLM's checks of
 the text the agent wrote, such as an email's content) whose engine is our :class:`ChatEngine` around a
-:class:`~subagents_bench.llm.ChatClient` (the sweep's writer model at temperature 0; ARE's LiteLLM engine rewrites
-"True"/"False" in replies, and Llama-3.3-70B, its default, is not served here). ``subagents-bench gaia2-judge``
+:class:`~subagents_bench.llm.ChatClient` (``--judge-model``, else the spec's ``judge``, else the writer model, at
+temperature 0; ARE's LiteLLM engine rewrites "True"/"False" in replies). ``subagents-bench gaia2-judge``
 (:func:`subagents_bench.sweep.gaia2_judge`) writes the result as ``gaia2_verdict.json`` (``judge: "llm"``) and keeps
 the session's own as ``gaia2_verdict_hard.json``.
 

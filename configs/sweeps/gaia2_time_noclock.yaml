@@ -16,9 +16,7 @@
 # stamp, and the task still says when the apps' clock started; no reference action of the split calls it.
 # The contrasts: each clock and the hurry-up against single_noclock_baseline (what the session time, or the
 # hurry-up, adds when the agent has no clock to call), and each against its twin in gaia2_time_cot or
-# gaia2_time_timer on the same scenarios (what the apps' clock adds beside it). In gaia2_time_cot every arm calls the
-# apps' clock about once a session, at its start; the baseline calls it again later more often than the clock arms
-# do. 5 jobs of 156 sessions:
+# gaia2_time_timer on the same scenarios (what the apps' clock adds beside it). 5 jobs of 156 sessions:
 #   scripts/run_experiment.sh configs/sweeps/gaia2_time_noclock.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
 #   .venv/bin/subagents-bench gaia2-judge configs/sweeps/gaia2_time_noclock.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
 #   scripts/analyze.sh jobs/gaia2_time_noclock-deepseek-v4.1-flash-1017

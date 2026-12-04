@@ -896,9 +896,9 @@ scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
 The session writes the verdict of Gaia2's judge without its LLM checks, which
 is the trial's reward until `gaia2-judge SPEC` adds the LLM checks of the text
 the agent wrote. Its judge model is the spec's `judge`,
-`configs/sail/judge.yaml` (the cheapest model on Sail's balanced tier, about
-$0.12 per 156 sessions), or `--judge-model FILE`: only the judge runs on Sail,
-the agent on the `--model` file. Gaia2's own judge model is
+`configs/sail/judge.yaml` (the cheapest model on Sail's balanced tier, with
+reasoning off, about $0.05 per 156 sessions), or `--judge-model FILE`: only
+the judge runs on Sail, the agent on the `--model` file. Gaia2's own judge model is
 Llama-3.3-70B-Instruct. The analysis
 writes `gaia2.csv` and `gaia2_conditions.csv` next to its other tables
 (docs/DATA.md). The harness differs from Gaia2's own runner and agent in how

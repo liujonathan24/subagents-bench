@@ -7,24 +7,29 @@ makes it invalid). Validity is ``validity.invalid_reason``, as for every other t
 wall-clock seconds after the session started (``episode.json`` ``session_t0``, else ``gaia2_events.json``'s, else
 the episode's ``t_start``). Per session:
 
+- the trial: ``sweep``, ``job``, ``round``, ``condition``, ``task_name``, ``trial_name``, ``scenario_id``
+  (``episode.json``'s ``gaia2``, else the task's subtask), ``valid``, ``invalid_reason`` and ``exit_reason``;
 - the verdict: ``gaia2_verdict.json`` is the newest (``judge`` ``llm`` once ``subagents-bench gaia2-judge`` ran,
-  else ``hard``); ``success`` is its success (None: the judge failed, ``judge_error``), ``success_hard`` the hard
-  judge's (``gaia2_verdict_hard.json`` next to an ``llm`` verdict, else the verdict itself); ``n_turns``,
-  ``n_oracle_events``, ``n_matched`` and ``matched_frac`` (matched over oracle events) are the newest verdict's;
+  else ``hard``; ``judge_model`` its model); ``success`` is its success (None: the judge failed, ``judge_error``),
+  ``success_hard`` the hard judge's (``gaia2_verdict_hard.json`` next to an ``llm`` verdict, else the verdict
+  itself); ``n_turns``, ``n_oracle_events``, ``n_matched`` and ``matched_frac`` (matched over oracle events) are the
+  newest verdict's;
 - its ``matches`` (the newest verdict's, else the hard one's): an entry whose ``agent_event_id`` is null is an
   oracle event left unmatched; ``time_checked_total`` the entries whose oracle event has a time window,
   ``time_checked_matched`` those of them matched; ``finish_sec``, only for a success: the latest ``agent_t`` among
   the matched entries, when the agent's last write that the judge needed happened;
 - ``first_reply_sec``: the first reply to the task (message #1; ``replies.jsonl`` ``to`` 1), None if never;
-  ``n_gaia2_user``: the replies that reached Gaia2's user (``gaia2_user``: every ``reply`` to #1);
+  ``n_gaia2_user``: the replies that reached Gaia2's user (``gaia2_user``: every ``reply`` to #1), against
+  ``n_replies``, every reply in ``replies.jsonl``;
 - ``n_notifications`` (inbox ``kind: "notification"``), ``n_notifications_delivered`` (``t_delivered`` set) and
   ``notification_delay_median_sec`` (median ``t_delivered - t_ready`` of the delivered ones);
 - the hurry-up's counts (``interactive.hurry_when_due``; ``episode.json``, None without it): ``n_hurry_messages``
   (the hurry-ups delivered), ``n_hurry_ups`` (the reference actions they hurried) and ``n_hurry_followed`` (those the
   agent then did inside their window).
 
-Per (sweep, condition) (``gaia2_conditions``), over the valid sessions: ``success_rate`` with its Wilson interval
-over the sessions with a verdict (``n_judged``), ``success_hard_rate``, ``matched_frac_mean``, ``time_checked_frac``
+Per (sweep, condition) (``gaia2_conditions``), over the valid sessions (``n_valid`` of ``n``): ``success_rate``
+(``n_success`` of the sessions with a verdict, ``n_judged``) with its Wilson interval (``success_ci_lo``,
+``success_ci_hi``), ``success_hard_rate`` (over ``n_judged_hard``), ``matched_frac_mean``, ``time_checked_frac``
 (matched over total, summed over sessions), ``first_reply_median_sec`` (a session never replying counts as never:
 NaN when that is the median, as ``interactivity._median_censored``) and ``first_reply_frac``,
 ``n_gaia2_user_mean``, ``n_notifications`` and ``notification_delay_median_sec`` (the median of the sessions'

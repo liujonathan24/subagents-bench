@@ -1506,12 +1506,16 @@ and a restricted tool set in a world (*Not supported* below). The clocks in
 the reasoning work as in a SWE-sweep session, and so do the tool clock (*Tool
 clock*), which writes the time into the tool results, and the time interrupt
 (*Time interrupt*), which sends it as a user message: it has no id, asks for
-nothing, and `reply` still answers only #1. The hurry-up (*Hurry-up*) is the
+nothing, and `reply` still answers only #1. In a world the `utc` clock shows
+the apps' clock (2024-10-15 07:00 UTC at the start), and the event clock's
+prompt names the apps' notifications in place of subagent reports; its line
+for a hurry-up is `message received`. The hurry-up (*Hurry-up*) is the
 one message of ours that asks for something: what the scenario already asks
 for, once it is due.
 
 **Tasks.** `scripts/get_gaia2.sh` (`subagents-bench gaia2-tasks`) writes one
-harbor task dir per scenario, `gaia2-time__<universe_id>`, at a pinned commit of
+harbor task dir per scenario, `gaia2-time__<scenario id without scenario_>`
+(`gaia2-time__universe_27_daamy9`), at a pinned commit of
 the dataset: `instruction.md` (the apps and their clock; the same for every
 task), `tests/gaia2/scenario.json.gz` (the scenario, checked against
 `meta.json`'s sha256) and a stub `test.sh`. Next to the tasks it puts the
@@ -1540,7 +1544,7 @@ harness has `wait`). `interactive.apps_clock: false` also leaves out the
 apps' clock, `SystemApp__get_current_time` (the scenario's date and time of
 day), and its sentence in the system prompt; a call to it is then an unknown
 tool that never reaches the apps (`gaia2_time_cot`'s `single_noclock_baseline`:
-what the clock the baseline calls about once a session, near its start, adds;
+what the apps' clock adds;
 the time stays in each step's note and each notification, and no reference
 action of the time split calls it; `gaia2_time_noclock` runs the clock arms
 and the hurry-up without it, with that arm again as their control). Every call goes through one lock that ARE's
@@ -1551,7 +1555,7 @@ subagents_bench.harness.gaia2:NullEnvironment` (no container) and `--verifier
 **Messages.** The scenario's task is message #1, recorded like a bug whose
 subtask is the scenario. A `reply` to #1 is also the agent's message to
 Gaia2's user (`AgentUserInterface.send_message_to_user`, `gaia2_user: true` in
-`replies.jsonl`), which the judge counts and which ends a turn of a
+`replies.jsonl`; config refuses a world without `replies: true`), which the judge counts and which ends a turn of a
 multi-turn scenario (63 of the 160: 62 with two turns and
 `universe_26_6ko4br` with three; the other people's replies come after the
 agent reports): the prompt says to reply to #1 only as the request needs,
@@ -1590,7 +1594,10 @@ failure. The
 verifier's reward is that verdict. `subagents-bench gaia2-judge SPEC` judges
 the saved events again with the official judge, its LLM checks of the text the
 agent wrote included (at temperature 0, through our client: ARE's LiteLLM
-engine rewrites True/False in replies), keeps the hard
+engine rewrites True/False in replies). It reads them back as ARE's import
+does, except that an argument given as "" or None is kept as given: ARE's
+import refuses it for a type that is not optional, which would leave a session
+that made such a call (a shop search for "") unjudged. It keeps the hard
 verdict as `gaia2_verdict_hard.json` and rewrites the trial's rewards
 (`reward_hard` keeps the old one); it stops at a billing error (exit 3),
 leaves a trial's files as they were on any other error, and reads a trial's
@@ -1599,10 +1606,15 @@ relative task path against the spec's root. Its judge model is
 with the spec), else the writer model. The Gaia2 specs' judge is
 `configs/sail/judge.yaml`, the cheapest model on Sail's balanced tier
 (DeepSeek-V4-Flash-0731; flex is background-only and may queue a run's first
-call for an hour): only the judge runs on Sail, the agent on the model given
+call for an hour), with reasoning off (`reasoning_effort: none`, the setting
+it was checked with): only the judge runs on Sail, the agent on the model given
 with `--model`. Gaia2's own judge model is Llama-3.3-70B-Instruct (on Prime at
-about $1.85 per 156 sessions, against about $0.12 for the Sail judge). A judge
-model must pass the reference's own messages: DeepSeek-V4.1-Flash on Prime,
+about $1.85 per 156 sessions, against about $0.05 for the Sail judge). The
+Sail judge was checked against Llama on Prime: ARE's sanity check on the
+reference's messages to the user, its soft checks on the reference's actions
+compared with themselves and with another scenario's text, parse errors, and
+the verdicts on the smoke sessions (the rates are in `configs/sail/judge.yaml`).
+A judge model must pass the reference's own messages: DeepSeek-V4.1-Flash on Prime,
 tried as a stand-in, rejected the reference's message of `universe_27_daamy9`
 in ARE's sanity check on messages to the user (which sees the call as
 `content: ...`) in 2 of 2 tries, calling the `content:` prefix a technical

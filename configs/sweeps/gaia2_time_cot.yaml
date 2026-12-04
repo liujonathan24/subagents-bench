@@ -19,8 +19,7 @@
 # agent that waits too long is woken before a due action's window closes. Its ticks mostly end waits (49 of 50 in the
 # smoke), so it is mostly a wake-up that carries the time.
 # The contrasts: each clock against single_baseline (what the time adds through that channel), single_baseline
-# against single_noclock_baseline (what the apps' clock, which the baseline calls about once a session, adds), and the
-# two event
+# against single_noclock_baseline (what the apps' clock adds), and the two event
 # clocks against each other (the channel, with the decoding path: raw completions against the chat endpoint). The baseline's
 # last tool result of a step already ends with "[m:ss of 7:00 elapsed]" and its notifications carry "[m:ss elapsed]",
 # so the tool clock adds each tool call's start and the end of every call, not only the step's last. 5 jobs of 156

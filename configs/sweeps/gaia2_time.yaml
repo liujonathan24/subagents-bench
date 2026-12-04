@@ -24,7 +24,9 @@
 # checks of the text the agent wrote with the judge below (the cheapest model on Sail's balanced tier; Gaia2's own
 # judge model is Llama-3.3-70B-Instruct) and makes that verdict the reward (docs/DESIGN.md, *Gaia2*). Only the judge
 # runs on Sail: the agent runs on the model given with --model (DeepSeek-V4.1-Flash on Prime).
-# The experiment, the event clock in the reasoning and in the tool results on these sessions, is gaia2_time_cot.yaml.
+# The experiments on these sessions: gaia2_time_cot.yaml (the clocks: the event clock, the tool clock, the time
+# interrupt, and the baseline without the apps' clock), gaia2_time_timer.yaml (the hurry-up) and gaia2_time_noclock.yaml
+# (the clocks and the hurry-up without the apps' clock).
 name: gaia2_time
 judge: configs/sail/judge.yaml
 base: configs/sail/base.yaml
