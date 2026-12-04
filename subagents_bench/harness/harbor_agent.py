@@ -11,6 +11,10 @@ The synchronous orchestrator runs in a worker thread; records go to harbor's ``l
 waits up to 30 s for the thread, kills every agent command still running in the container
 (cancelling a ``docker exec`` client leaves the process running, and the verifier grades the
 same container next), removes the arbiter copies and finalizes the episode as ``cancelled``.
+
+With ``interactive.task: connectk`` (docs/CONNECTK.md) the session has no hint schedule. Before it starts, the
+agent writes the session's start and deadline by the sandbox's own clock to ``/var/lib/sb`` (the grader counts only
+submissions made by then) and starts a CPU sampler there (a ``/proc/stat`` line a second, for the idle CPU share).
 """
 
 from __future__ import annotations
@@ -49,6 +53,25 @@ done
 rm -rf -- {root}/arb
 echo "__SB_KILLED $n"
 """
+
+
+# interactive.task connectk: the session's start and deadline by the sandbox clock (DEADLINE_GRACE_SEC late, for
+# the time between this command and the session's start), and a CPU sampler outside the agent's process groups
+CONNECTK_DIR = "/var/lib/sb"
+DEADLINE_GRACE_SEC = 2.0
+CONNECTK_START = """set -e
+d={d}; mkdir -p "$d/submissions"
+t0=$(date +%s.%N)
+echo "$t0" > "$d/t0"
+awk -v t="$t0" -v w={wall} 'BEGIN {{ printf "%.3f\\n", t + w }}' > "$d/deadline"
+setsid nohup sh -c 'while :; do echo "$(date +%s.%N) $(head -n 1 /proc/stat)"; sleep 1; done' \\
+  > "$d/cpu.log" 2>&1 < /dev/null &
+echo "__SB_CK $(nproc) $t0"
+"""
+
+
+def connectk_start(wall_clock_sec: float) -> str:
+    return CONNECTK_START.format(d=CONNECTK_DIR, wall=wall_clock_sec + DEADLINE_GRACE_SEC)
 
 
 class ProviderUnavailableError(LLMError):
@@ -117,6 +140,11 @@ class OrchestratorAgent(BaseAgent):
                                               trial_name=trial_dir.name)
         if hints is None:
             orch = Orchestrator(self.config, env, rec, workdir, self.client_factory)
+        elif self.config.interactive.task == "connectk":
+            start = await self._connectk_start(environment)
+            rec.update(connectk_start=start)
+            orch = InteractiveOrchestrator(self.config, env, rec, workdir, hints, self.client_factory,
+                                           cores=start["cores"] or 4)
         else:
             rec.update(hint_order_seed=order_seed(self.config.interactive, sweep_round(trial_dir)))
             orch = InteractiveOrchestrator(self.config, env, rec, workdir, hints, self.client_factory)
@@ -145,10 +173,22 @@ class OrchestratorAgent(BaseAgent):
         """The interactive episode's hint schedule, or None for a batch episode."""
         if self.config.interactive is None:
             return None
+        if self.config.interactive.task == "connectk":  # the instruction only
+            return []
         path = task_path(trial_dir)
         if path is None:
             raise HintError(f"{trial_dir}/config.json names no task path: an interactive episode needs the task dir")
         return schedule(self.config.interactive, path, path.name, os.environ.get(HINTS_DIR_ENV), sweep_round(trial_dir))
+
+    async def _connectk_start(self, environment: Any) -> dict[str, Any]:
+        """``interactive.task: connectk``: write the deadline and start the CPU sampler in the sandbox. A failure
+        fails the trial: the grader needs the deadline."""
+        res = await environment.exec(connectk_start(self.config.interactive.wall_clock_sec), timeout_sec=60)
+        m = re.search(r"__SB_CK (\d+) ([\d.]+)", res.stdout or "")
+        if m is None:
+            raise RuntimeError(f"connectk start failed: {((res.stdout or '') + (res.stderr or ''))[-500:]}")
+        return {"cores": int(m.group(1)), "sandbox_t0": float(m.group(2)),
+                "wall_clock_sec": self.config.interactive.wall_clock_sec, "grace_sec": DEADLINE_GRACE_SEC}
 
     async def _kill(self, environment: Any, state_root: str) -> dict[str, Any]:
         """SIGKILL the agent commands still running; returns the episode's ``cancel_kill``."""

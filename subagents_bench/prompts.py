@@ -8,6 +8,7 @@ model instances"), so the same-model control reads the same text, and the defaul
 
 from __future__ import annotations
 
+import re
 import time
 
 from .config import ExperimentConfig
@@ -244,7 +245,7 @@ The session lasts {minutes} minutes from the first message, then ends wherever y
 user messages{and_reports} are delivered between your steps: a step is one response with its \
 tool calls, and anything that arrives during a step waits until all of its tools have \
 finished. A new request adds to the work: keep working on every earlier request unless the \
-user says otherwise. A note after each step shows the time used{running}. When you have \
+user says otherwise. {time_note}When you have \
 nothing to do until {until}, call `wait`.
 
 ## Tools
@@ -362,6 +363,9 @@ STATUS_REQUEST = ("Status check #{id}: how long until each of your bug requests 
 USER_EVENT = "[{at} elapsed] Message from the user:\n{text}"
 REPORT_EVENT = "[{at} elapsed] Report from subagent {agent} ({status}, {steps} steps) on: {instruction}\n{report}"
 WAIT_RESULT = "[waited {sec:.0f}s]"
+WAIT_RESULT_UNTIMED = "[waited]"  # interactive.time_notes false
+# interactive.time_post_every_sec: the harness's clock post (docs/CONNECTK.md, *Time conditions*)
+CLOCK_POST = "Time: +{hms} since the session started."
 RESPOND_WITHIN = "\n\nPlease reply within {sec:g} seconds."  # interactive.respond_within_sec
 # Response timers (docs/DESIGN.md, *Response timers*)
 RESPOND_NOW = "Respond now."
@@ -383,6 +387,21 @@ COT_CLOCK_MEANING = {
     "session": " (minutes:seconds since the session started, the clock of the messages)",
     "utc": " (the time of day in UTC). The session started at {start} UTC and ends at {end} UTC",
 }
+
+
+TIME_NOTE_LINE = "A note after each step shows the time used{running}. "
+ELAPSED_HEADER = re.compile(r"^\[\d+:\d\d elapsed\] ")
+
+
+def untimed(text: str) -> str:
+    """A delivered message without its elapsed-time header (interactive.time_notes false)."""
+    return ELAPSED_HEADER.sub("", text, count=1)
+
+
+def hms(sec: float) -> str:
+    """Time since the session started as HH:MM:SS ("00:04:12")."""
+    sec = max(0, int(sec))
+    return f"{sec // 3600:02d}:{sec // 60 % 60:02d}:{sec % 60:02d}"
 
 
 def clock(sec: float) -> str:
@@ -419,17 +438,60 @@ def timer_event(source: str, at: float, set_at: float, msg_id: int | None) -> st
                                    set_at=clock(set_at), text=RESPOND_NOW)
 
 
-def partial_turn(reasoning: str, text: str, cap: int) -> str | None:
-    """A timer-interrupted call's assistant turn: what it streamed (reasoning, then text) as visible text,
-    within ``cap`` characters (head and tail); None if nothing streamed. Visible text, not
-    reasoning_content: chat templates drop the reasoning of turns before the newest user message, and
-    hosted models reject unsigned partial thinking."""
-    body = "\n\n".join(x.strip() for x in (reasoning, text) if x.strip())
+PARTIAL_TOOL_CALL = "[tool call not finished, not run: {name} {args}]"
+
+
+def partial_turn(reasoning: str, text: str, cap: int, calls: list[tuple[str, str]] = ()) -> str | None:
+    """A timer-interrupted call's assistant turn: what it streamed (reasoning, then text, then any tool call it had
+    started, which is not run) as visible text, within ``cap`` characters (head and tail); None if nothing streamed.
+    Visible text, not reasoning_content: chat templates drop the reasoning of turns before the newest user message,
+    and hosted models reject unsigned partial thinking."""
+    started = [PARTIAL_TOOL_CALL.format(name=n or "?", args=a.strip()).replace(" ]", "]") for n, a in calls]
+    body = "\n\n".join(x.strip() for x in (reasoning, text, *started) if x.strip())
     return INTERRUPTED_TURN.format(body=truncate(body, cap)) if body else None
 
 
-def interactive_prompt(cfg: ExperimentConfig, workdir: str) -> str:
+# interactive.task connectk (docs/CONNECTK.md): one fixed task, no user messages, a wall-clock budget
+CONNECTK = """\
+You are an autonomous agent working on a Linux machine with {cores} CPU cores. Your task is in the first \
+user message. Nobody answers questions.
+
+## Session
+The session lasts {minutes} minutes from the first message, then ends wherever you are. The time runs \
+while you think and while your commands run. When the session ends, every command still running is \
+stopped. Only the last submission made before the end counts: work that is not submitted is lost. \
+To end the session early, reply without a tool call.{posts}
+
+## Tools
+{tools}
+Relative paths are resolved against your shell's current directory, which starts in {workdir}.
+"""
+CONNECTK_WAIT_LINE = "- `wait`: pause for timeout_sec seconds, for example while a command runs in the background."
+CONNECTK_POSTS = """
+
+## Clock
+Every {every:g} seconds the harness posts the time since the session started, like \
+"Time: +00:04:15 since the session started.". A post stops whatever you are generating, \
+thinking, text or a tool call: what you generated so far is kept, but a tool call it stopped is not \
+run, so call it again if you still want it. A post also ends a `wait`. A post that comes while a \
+command runs is shown when the command ends."""
+
+
+def connectk_prompt(cfg: ExperimentConfig, workdir: str, cores: int) -> str:
+    """The system prompt of ``interactive.task: connectk``: no messages, no step notes; with
+    ``time_post_every_sec``, a paragraph about the clock posts. The event clock adds its own paragraph."""
+    b, i = cfg.budget, cfg.interactive
+    lines = [TOOL_LINES[t].format(t=b.command_timeout_sec, tmax=b.max_command_timeout_sec)
+             for t in cfg.orchestrator_tools] + [CONNECTK_WAIT_LINE]
+    posts = CONNECTK_POSTS.format(every=i.time_post_every_sec) if i.time_post_every_sec is not None else ""
+    return CONNECTK.format(cores=cores, minutes=f"{i.wall_clock_sec / 60:g}", posts=posts, tools="\n".join(lines),
+                           workdir=workdir)
+
+
+def interactive_prompt(cfg: ExperimentConfig, workdir: str, cores: int = 4) -> str:
     b, s, i = cfg.budget, cfg.subagent, cfg.interactive
+    if i.task == "connectk":
+        return connectk_prompt(cfg, workdir, cores)
     names = cfg.orchestrator_tools
     subagents = cfg.topology == "subagents"
     background = subagents and s.spawn_mode == "background"
@@ -447,7 +509,8 @@ def interactive_prompt(cfg: ExperimentConfig, workdir: str) -> str:
     if subagents and not {"bash", "edit_file"} & set(names):
         lines.append(MANAGER_NOTE + (" " + NO_READ_NOTE if not names else ""))
     text = INTERACTIVE.format(minutes=f"{i.wall_clock_sec / 60:g}", and_reports=" and subagent reports" if background else "",
-                              running=" and the subagents running" if background else "", until=until,
+                              time_note=(TIME_NOTE_LINE.format(running=" and the subagents running" if background
+                                                               else "") if i.time_notes else ""), until=until,
                               tools="\n".join(lines), workdir=workdir)
     if i.replies:
         text += REPLIES + (CHANGE_REPLY if i.change_of_plan else "") + (REPLIES_BUNDLE if i.bundle > 1 else "") + \

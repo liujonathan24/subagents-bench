@@ -183,6 +183,14 @@ class CallCancel:
             d.get("text") or d.get("summary") or "" for d in list(acc.details.values()))
         return reasoning, "".join(list(acc.text))
 
+    def streamed_tool_calls(self) -> list[tuple[str, str]]:
+        """(name, arguments so far) of each tool call the aborted attempt had started, in index order."""
+        acc = self.acc
+        if acc is None:
+            return []
+        slots = dict(acc.slots)
+        return [(slots[i].name, slots[i].args) for i in sorted(slots) if slots[i].name or slots[i].args]
+
     def partial(self) -> dict[str, Any]:
         """What the aborted attempt streamed: data chunks (Sail: about 16 tokens each), characters, usage."""
         acc = self.acc

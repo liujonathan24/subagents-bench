@@ -227,3 +227,6 @@ __marimo__/
 
 # run logs (scripts/run_final.sh --parallel)
 logs/
+
+# generated harbor tasks (subagents_bench.connectk.task): they hold a copy of the private connect-k code
+/tasks/

@@ -17,6 +17,7 @@ SCOPES = ("easy", "medium", "hard")
 SPAWN_MODES = ("blocking", "background")
 HINT_DETAILS = ("files", "tests", "report", "symptom")
 SESSION_SCOPES = ("reported", "all")
+INTERACTIVE_TASKS = ("swe", "connectk")
 CHANGE_KINDS = ("cancel", "undo")  # interactive.change_of_plan
 COT_CLOCKS = ("session", "utc", "blank", "labels")  # interactive.cot_clock (labels: the event clock only)
 COT_CLOCK_MODES = ("interval", "events")  # interactive.cot_clock_mode
@@ -105,6 +106,10 @@ class InteractiveConfig:
     """A timed session: the task's subtasks arrive one by one as user messages (SWE-sweep)."""
 
     wall_clock_sec: float = 3600.0  # the episode ends here, wherever it is
+    # swe: SWE-sweep bugs arrive as user messages (hints.schedule). connectk: one fixed task, the instruction only
+    # (docs/CONNECTK.md): its own system prompt, a timed `wait`, and the harness's Connect 5 hook (the deadline and
+    # the CPU sampler in the sandbox, harness/harbor_agent.py)
+    task: str = "swe"
     interval_sec: float = 300.0  # hint k (0-based) is sent at k * interval_sec
     max_hints: int | None = None  # None: as many as fit in the wall clock (and the task has)
     # Isolated baseline: send only the bug at this 0-based position of the order, at the start, so each
@@ -165,6 +170,17 @@ class InteractiveConfig:
     # cot_clock_every_sec is not used. Needs a Prime orchestrator with a chat_format. With events, cot_clock may also
     # be labels: the same lines without their times ("bash ended"), the control for the text itself.
     cot_clock_mode: str = "interval"
+    # Time the harness shows the agent (docs/CONNECTK.md, *Time conditions*). time_notes: the note after each step
+    # ("[3:12 of 30:00 elapsed]"), the elapsed time on delivered messages and how long a `wait` lasted; false shows
+    # none of these (the system prompt then says nothing about a note), so the agent gets no time from the harness.
+    time_notes: bool = True
+    # time_post_every_sec: a clock post every so many seconds of the session ("Time: +00:04:12 since the session
+    # started."), at fixed times (k * time_post_every_sec). It works like a response timer, but in any part of the
+    # reply: the orchestrator's LLM call in progress is stopped, whether it is thinking, writing text or streaming a
+    # tool call (its partial reply is kept as text; a stopped tool call is not run), and the post is delivered at
+    # once; a `wait` ends for it. A post that comes due while a command runs is delivered after the
+    # step, the newest only. null: none.
+    time_post_every_sec: float | None = None
 
 
 @dataclass
@@ -282,6 +298,13 @@ def _check_model(where: str, m: ModelConfig) -> None:
 
 def _check_interactive(cfg: ExperimentConfig) -> None:
     i = cfg.interactive
+    if i.task not in INTERACTIVE_TASKS:
+        raise ConfigError(f"interactive.task: {i.task!r} is not one of {', '.join(INTERACTIVE_TASKS)}")
+    if i.task == "connectk" and (cfg.topology != "single" or i.replies or i.self_timer
+                                 or i.respond_within_sec is not None or i.end_when_idle is not True):
+        raise ConfigError("interactive.task connectk: one agent and no user messages, and a turn without a tool "
+                          "call ends the session: set topology: single, replies: false, self_timer: false, "
+                          "respond_within_sec: null and end_when_idle: true")
     if i.session_note is not None and not (isinstance(i.session_note, str) and i.session_note.strip()):
         raise ConfigError(f"interactive.session_note: expected null or non-empty text, got {i.session_note!r}")
     if i.scope not in SESSION_SCOPES:
@@ -317,7 +340,7 @@ def _check_interactive(cfg: ExperimentConfig) -> None:
         raise ConfigError("interactive: questions, status checks and urgent bugs come with message ids and `reply`: "
                           "set replies: true")
     for name in ("end_when_idle", "vary_order_by_round", "replies", "require_eta", "snapshots", "interrupt",
-                 "self_timer"):
+                 "self_timer", "time_notes"):
         if not isinstance(getattr(i, name), bool):
             raise ConfigError(f"interactive.{name}: expected true or false, got {getattr(i, name)!r}")
     v = i.interrupt_min_sec
@@ -360,6 +383,9 @@ def _check_timers(i: InteractiveConfig) -> None:
             not 0 <= lead < (v if v is not None else math.inf):
         below = f" and below respond_within_sec ({v:g})" if v is not None else ""
         raise ConfigError(f"interactive.respond_now_lead_sec: expected a number >= 0{below}, got {lead!r}")
+    p = i.time_post_every_sec
+    if p is not None and (isinstance(p, bool) or not isinstance(p, (int, float)) or not 1 <= p < math.inf):
+        raise ConfigError(f"interactive.time_post_every_sec: expected null or a number of seconds >= 1, got {p!r}")
 
 
 def _check_cot_clock(i: InteractiveConfig) -> None:

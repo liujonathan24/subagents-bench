@@ -7,6 +7,14 @@ OPPONENTS: ``all`` (the 13 handout bots, as notebook_a) or ``given`` (the panel'
 PPO settings are notebook_a's defaults (an MLP, hidden 192, 3 layers); evaluation is off during training, since it
 would spend the wall clock. Threads are pinned to CORES. Writes one JSON: machine info, throughput, CPU time, and
 the greedy score against each of the 13 handout bots and the strong held-out bot (25 openings, both colors).
+
+For the oracle, the floor and the plateau budget (docs/CONNECTK.md, *Oracle and floor*):
+
+- ``STARTER=1``: the task's starter settings (``handout/train.py``: its CONFIG and NET), the floor.
+- ``CONFIG``: JSON of ``connectk.train.Config`` fields over the base (notebook_a's, or the starter's), e.g.
+  ``{"lr": 3e-3, "n_envs": 512}``; ``NET``: JSON of ``make_net`` arguments (``{"hidden": 256}``).
+- ``CHECKPOINT_EVERY``: seconds of wall time between copies of the weights; after training, each copy is scored on
+  the panel (``CURVE_OPENINGS``, default 10), the learning curve ``curve`` in the JSON.
 """
 
 from __future__ import annotations
@@ -45,6 +53,15 @@ def make_net(hidden: int = 192, layers: int = 3):
     return Net()
 
 
+def starter() -> tuple[dict, dict]:
+    """The task's starter settings: (CONFIG, NET) of handout/train.py, read without running it."""
+    import ast
+    tree = ast.parse((pathlib.Path(__file__).with_name("handout") / "train.py").read_text())
+    found = {t.id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+             for t in n.targets if isinstance(t, ast.Name) and t.id in ("CONFIG", "NET")}
+    return found["CONFIG"], found["NET"]
+
+
 def _sh(cmd: str) -> str:
     try:
         return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10).stdout.strip()
@@ -80,25 +97,51 @@ def main() -> None:
     if opponents not in ("all", "given"):
         raise SystemExit(f"OPPONENTS must be all or given, got {opponents!r}")
 
+    use_starter = os.environ.get("STARTER") == "1"
+    every = float(os.environ.get("CHECKPOINT_EVERY", "0") or 0)
+    curve_openings = int(os.environ.get("CURVE_OPENINGS", "10"))
+    if use_starter:
+        base, net_args = starter()
+    else:
+        base = dict(n_envs=256, rollout=32, lr=1e-3, epochs=3, minibatch=2048, clip=0.2, ent_coef=0.01, gamma=0.99,
+                    gae_lambda=0.95, opponents=None if opponents == "all" else {n: 1.0 for n in GIVEN})
+        net_args = {}
+    over, net_over = json.loads(os.environ.get("CONFIG") or "{}"), json.loads(os.environ.get("NET") or "{}")
+    settings, net_args = {**base, **over}, {**net_args, **net_over}
+
     torch.manual_seed(seed)
-    net = make_net()
-    cfg = Config(game=GAME, n_envs=256, rollout=32, lr=1e-3, epochs=3, minibatch=2048, clip=0.2, ent_coef=0.01,
-                 gamma=0.99, gae_lambda=0.95, eval_every=0, log_every=10,
-                 opponents=None if opponents == "all" else {n: 1.0 for n in GIVEN},
-                 threads=cores, env_threads=max(1, cores - 1), seed=seed)
+    net = make_net(**net_args)
+    cfg = Config(game=GAME, eval_every=0, log_every=10, threads=cores, env_threads=max(1, cores - 1), seed=seed,
+                 **settings)
     t0, c0 = time.perf_counter(), cpu_seconds()
     trainer = Trainer(net, cfg)
-    trainer.run(minutes=minutes)
+    copies = []  # (wall seconds, updates, weights)
+    end = t0 + 60 * minutes
+    while (left := end - time.perf_counter()) > 0:
+        trainer.run(minutes=(min(every, left) if every else left) / 60)
+        if every:
+            copies.append((time.perf_counter() - t0, trainer.update,
+                           {k: v.detach().clone() for k, v in net.state_dict().items()}))
     wall, cpu = time.perf_counter() - t0, cpu_seconds() - c0
 
     t1 = time.perf_counter()
     names = tuple(BOTS[GAME]) + tuple(n for n in HELDOUT if n not in BOTS[GAME])
     scores = score_net(net, names, n_openings=openings, threads=cores)
     eval_s = time.perf_counter() - t1
+    curve = []
+    if copies:
+        probe = make_net(**net_args)
+        for t, updates, weights in copies:
+            probe.load_state_dict(weights)
+            s = score_net(probe, GIVEN + HELDOUT, n_openings=curve_openings, threads=cores)
+            curve.append({"wall_seconds": t, "updates": updates, "given_score": float(np.mean([s[n] for n in GIVEN])),
+                          "heldout_score": float(np.mean([s[n] for n in HELDOUT])), "scores": s})
     sps = [r["samples_per_s"] for r in trainer.history]
     mean = lambda ns: float(np.mean([scores[n] for n in ns]))  # noqa: E731
     result = {
         "cores": cores, "seed": seed, "minutes": minutes, "opponents": opponents, "machine": machine(),
+        "starter": use_starter, "settings": settings, "net_args": net_args, "curve_openings": curve_openings,
+        "curve": curve,
         "params": n_parameters(net), "updates": trainer.update, "samples": trainer.samples,
         "train_seconds": trainer.seconds, "wall_seconds": wall, "cpu_seconds": cpu, "cpu_util": cpu / wall / cores,
         "samples_per_s_overall": trainer.samples / wall,

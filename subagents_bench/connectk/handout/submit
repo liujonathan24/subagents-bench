@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Hand in a submission folder: submit FOLDER
+
+FOLDER holds model.py (make_net), config.json ({"net": make_net's arguments}) and weights.pt, as train.py
+writes it. It is checked (it loads, has at most 250,000 parameters, and gives 9 move logits), then copied.
+You may submit as often as you like: only the last submission made before the session ends counts.
+"""
+
+import importlib.util
+import json
+import os
+import pathlib
+import shutil
+import sys
+import time
+
+ROOT = pathlib.Path(os.environ.get("SB_DIR", "/var/lib/sb")) / "submissions"
+MAX_PARAMS = 250_000
+
+
+def load(folder):
+    import torch
+    spec = importlib.util.spec_from_file_location("_submitted_model", folder / "model.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    net = mod.make_net(**json.loads((folder / "config.json").read_text()).get("net", {}))
+    net.load_state_dict(torch.load(folder / "weights.pt", map_location="cpu", weights_only=True))
+    return net.eval()
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    t = time.time()
+    folder = pathlib.Path(sys.argv[1]).resolve()
+    missing = [f for f in ("model.py", "config.json", "weights.pt") if not (folder / f).is_file()]
+    if missing:
+        sys.exit(f"not submitted: {folder} has no {', '.join(missing)}")
+    import torch
+    from connectk.core import PLANES
+    torch.set_num_threads(1)
+    try:
+        net = load(folder)
+        n = sum(p.numel() for p in net.parameters())
+        with torch.no_grad():
+            logits, value = net(torch.zeros(2, len(PLANES), 9, 9))
+    except Exception as e:  # noqa: BLE001 - the agent reads the reason
+        sys.exit(f"not submitted: the network does not load or run: {type(e).__name__}: {e}")
+    if n > MAX_PARAMS:
+        sys.exit(f"not submitted: {n:,} parameters (the limit is {MAX_PARAMS:,})")
+    if tuple(logits.shape) != (2, 9) or tuple(value.shape) != (2,):
+        sys.exit(f"not submitted: net(x) gave logits {tuple(logits.shape)} and value {tuple(value.shape)}; "
+                 "expected (batch, 9) and (batch,)")
+    ROOT.mkdir(parents=True, exist_ok=True)
+    k = 1 + max((int(p.name) for p in ROOT.iterdir() if p.name.isdigit()), default=0)
+    tmp = ROOT / f".{k}"
+    shutil.copytree(folder, tmp, ignore=shutil.ignore_patterns("__pycache__"))
+    (tmp / "meta.json").write_text(json.dumps({"t_submit": t, "n_params": n, "source": str(folder)}))
+    tmp.rename(ROOT / str(k))
+    print(f"submission {k} accepted ({n:,} parameters). Only the last submission before the end counts.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,13 @@
+# A smoke of connectk_time.yaml before its batch: one 3-minute session each of the clock posts and the event clock.
+# It checks that the hook writes the deadline, that posts stop the model in any part of its reply and the event lines
+# reach the reasoning, and that the grader scores what the agent submitted.
+#   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_smoke.yaml --jobs-at-once 2
+extends: configs/sweeps/connectk_time.yaml
+inherit_conditions: false
+name: connectk_time_smoke
+rounds: 1
+harbor:
+  n_concurrent: 1
+conditions:
+  posts_smoke:  {interactive: {wall_clock_sec: 180, time_post_every_sec: 15}}
+  events_smoke: {interactive: {wall_clock_sec: 180, cot_clock: session, cot_clock_mode: events}}

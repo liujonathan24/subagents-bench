@@ -49,7 +49,8 @@ AGENT = "subagents_bench.harness.harbor_agent:OrchestratorAgent"
 SPEC_KEYS = {"extends", "name", "base", "dataset", "dataset_path", "platform", "tasks", "rounds", "order_seed",
              "harbor", "overrides", "conditions", "jobs_dir"}
 HARBOR_KEYS = {"n_concurrent", "agent_timeout_multiplier", "extra_args", "environment"}
-ENVIRONMENTS = ("docker", "modal")  # where harbor runs the task containers (`harbor.environment`)
+ENVIRONMENTS = ("docker", "modal", "prime")  # where harbor runs the task containers (`harbor.environment`;
+# prime: Prime Intellect VMs from the task's prebuilt image, as the Connect 5 task needs)
 FROM_RE = re.compile(r"^FROM (?!--platform)", re.M)  # a Dockerfile FROM without a platform (instructions in upper case)
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")  # job names are <sweep>__r<k>__<condition>
 LOCK_FILE = ".sweep.lock"  # in the jobs dir: one sweep (or preflight's oracle job) writes there at a time
@@ -219,11 +220,13 @@ def check_interactive(spec: Spec) -> list[str]:
         return []
     problems = [f"{c}: {p}" for c, cfg in conds.items() for p in cot_clock_problems(cfg)]
     longest = max(cfg.interactive.wall_clock_sec for cfg in conds.values())
+    swe = {c: cfg for c, cfg in conds.items() if cfg.interactive.task == "swe"}
     for t in spec.tasks:
         task = spec.dataset_path / t
         try:
-            load_subtasks(task)
-            for c, cfg in conds.items():
+            if swe:  # interactive.task connectk: the instruction only, no subtasks
+                load_subtasks(task)
+            for c, cfg in swe.items():
                 if cfg.interactive.hint_detail in GENERATED or cfg.interactive.replies:
                     schedule(cfg.interactive, task, t, hints_dir(spec))
         except HintError as e:
