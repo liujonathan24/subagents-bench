@@ -21,6 +21,7 @@ from .llm import (BillingError, CallCancel, CallInterrupted, ChatClient, LLMErro
 from .prompts import LENGTH_CUTOFF_NOTE, LENGTH_CUTOFF_REPLY, orchestrator_prompt, step_note
 from .records import EpisodeRecorder, Who
 from .subagent import Runtime, new_dispatch, run_dispatch
+from .gaia2.world import APPS_CLOCK_TOOL
 from .tools import ToolContext, ToolOutput, run_tool, tool_specs, truncate
 
 SPAWN_SPEC = ToolSpec(
@@ -52,6 +53,8 @@ class Orchestrator:
         self.world = getattr(env, "world", None)
         if self.world is not None:
             self.own_tools = env.tool_names(config.orchestrator_tools)
+            if not config.interactive.apps_clock:  # the apps' clock left out: a call to it is an unknown tool
+                self.own_tools = [n for n in self.own_tools if n != APPS_CLOCK_TOOL]
             own_specs = env.specs(self.own_tools)
         else:
             self.own_tools = config.orchestrator_tools

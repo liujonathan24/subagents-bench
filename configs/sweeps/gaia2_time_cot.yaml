@@ -12,13 +12,18 @@
 #   single_baseline_msg_session         the time interrupt: every 15 s of the session, "[3:12 elapsed]" as a user
 #                                       message, which stops the model's reasoning at a line end (its reasoning kept)
 #                                       or ends a wait (the chat endpoint)
+#   single_noclock_baseline             the baseline without the apps' clock: SystemApp__get_current_time left out
+#                                       of the agent's tools and its line out of the prompt (the time still in each
+#                                       step's note and each notification, as in the baseline)
 # The interrupt's X, 15 s, from gaia2_time_interrupt_smoke (15, 30 and 60 s): below the judge's 25 s late side, so an
 # agent that waits too long is woken before a due action's window closes. Its ticks mostly end waits (49 of 50 in the
 # smoke), so it is mostly a wake-up that carries the time.
-# The contrasts: each clock against single_baseline (what the time adds through that channel), and the two event
+# The contrasts: each clock against single_baseline (what the time adds through that channel), single_baseline
+# against single_noclock_baseline (what the apps' clock, which the baseline calls about once a session, adds), and the
+# two event
 # clocks against each other (the channel, with the decoding path: raw completions against the chat endpoint). The baseline's
 # last tool result of a step already ends with "[m:ss of 7:00 elapsed]" and its notifications carry "[m:ss elapsed]",
-# so the tool clock adds each tool call's start and the end of every call, not only the step's last. 4 jobs of 156
+# so the tool clock adds each tool call's start and the end of every call, not only the step's last. 5 jobs of 156
 # sessions. Needs a Prime model with a chat_format and a reasoning_effort (the event clock's raw completions, the
 # interrupt's kept reasoning):
 #   scripts/run_experiment.sh configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
@@ -37,3 +42,5 @@ conditions:
     interactive: {tool_clock: true}
   single_baseline_msg_session:
     interactive: {time_interrupt_every_sec: 15}
+  single_noclock_baseline:
+    interactive: {apps_clock: false}

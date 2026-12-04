@@ -46,6 +46,8 @@ WRITE_SHELL_TOOLS = ("edit_file",)
 # harness delivers them), and ARE's own waiting, which jumps the world's clock ahead (the harness has ``wait``).
 EXCLUDED_APPS = ("AgentUserInterface",)
 EXCLUDED_TOOLS = ("SystemApp__wait_for_notification",)
+# The apps' clock: the agent's tool that reads the world's time (interactive.apps_clock false leaves it out)
+APPS_CLOCK_TOOL = "SystemApp__get_current_time"
 NOTE_POLL_SEC = 0.25
 # Gaia2's time scenarios run 420 s (ARE's MAX_TIME_SCENARIO_DURATION; the last event of the split is at 302 s): the
 # world runs at least that long, and longer for a longer session

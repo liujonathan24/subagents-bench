@@ -641,8 +641,9 @@ the time used. When you have nothing to do until {until}, call `wait`.
 {tools}
 """
 GAIA2_APPS_LINE = ("- the apps' tools (`App__action`, such as `Emails__send_email` or `Calendar__add_calendar_event`): "
-                   "read and change the user's apps; each one's description says what it does. "
-                   "`SystemApp__get_current_time` gives the apps' current time.")
+                   "read and change the user's apps; each one's description says what it does.")
+# the apps' clock's sentence, only when the agent has it (interactive.apps_clock)
+GAIA2_APPS_CLOCK = " `SystemApp__get_current_time` gives the apps' current time."
 GAIA2_UNTIL = "a notification from the apps arrives"
 GAIA2_REPLIES = """
 ## Replying to the user
@@ -659,7 +660,8 @@ def gaia2_interactive_prompt(cfg: ExperimentConfig) -> str:
     """The agent's system prompt in a Gaia2 world: one agent alone with every app tool, `wait` and `reply` (config
     checks all three)."""
     i = cfg.interactive
-    lines = [GAIA2_APPS_LINE, WAIT_LINE.format(until=GAIA2_UNTIL), REPLY_LINE]
+    lines = [GAIA2_APPS_LINE + (GAIA2_APPS_CLOCK if i.apps_clock else ""), WAIT_LINE.format(until=GAIA2_UNTIL),
+             REPLY_LINE]
     return GAIA2_INTERACTIVE.format(minutes=f"{i.wall_clock_sec / 60:g}", until=GAIA2_UNTIL,
                                     tools="\n".join(lines)) + GAIA2_REPLIES
 

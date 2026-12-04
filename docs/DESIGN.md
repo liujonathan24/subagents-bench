@@ -1533,8 +1533,14 @@ sessions, whose deadline comes first). The apps' tools are the agent's tools
 (`App__action`, ARE's own descriptions): all 99, 61 that read and 38 that
 change the apps (`write_operation`). Left out: ARE's user channel (the harness
 has `reply`) and `SystemApp__wait_for_notification`, which jumps the clock (the
-harness has `wait`). Every call goes through one lock that ARE's tick also
-takes; an app's error is the tool's result. Harbor runs it with `-e
+harness has `wait`). `interactive.apps_clock: false` also leaves out the
+apps' clock, `SystemApp__get_current_time` (the scenario's date and time of
+day), and its sentence in the system prompt; a call to it is then an unknown
+tool that never reaches the apps (`gaia2_time_cot`'s `single_noclock_baseline`:
+what the clock the baseline calls about once a session, near its start, adds;
+the time stays in each step's note and each notification, and no reference
+action of the time split calls it). Every call goes through one lock that ARE's
+tick also takes; an app's error is the tool's result. Harbor runs it with `-e
 subagents_bench.harness.gaia2:NullEnvironment` (no container) and `--verifier
 ...:Gaia2Verifier`, which the sweep passes for `harbor.environment: gaia2`.
 

@@ -44,6 +44,8 @@ SUFFIX = {"L0": "baseline", "L1": "eta", "L2": "questions", "L3": "urgent"}
     ("single_baseline_tool_session", (None, None)), ("single_baseline_msg_event_session", (None, None)),
     # the time interrupt: the time as a user message every X seconds
     ("single_baseline_msg_session", ("single (session clock, user message)", "L0")),
+    # the baseline without the apps' clock (SystemApp__get_current_time): a setting of its own at L0
+    ("single_noclock_baseline", ("single_noclock", "L0")),
 ])
 def test_setting_level(condition, want):
     assert setting_level(condition) == want

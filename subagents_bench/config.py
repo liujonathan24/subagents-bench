@@ -193,6 +193,11 @@ class InteractiveConfig:
     # reply).
     world: str | None = None
     notifications: str = "medium"
+    # apps_clock (docs/DESIGN.md, *Gaia2*): false leaves the apps' clock, SystemApp__get_current_time, out of a Gaia2
+    # agent's tools and its line out of the system prompt; a call to it is then an unknown tool, which never reaches
+    # the apps. The time stays where the harness writes it (each step's note, each notification's stamp) and in the
+    # task's preamble (when the apps' clock started). No reference action of the time split calls it.
+    apps_clock: bool = True
 
 
 @dataclass
@@ -422,6 +427,10 @@ def _check_world(i: InteractiveConfig) -> None:
     if i.notifications not in NOTIFICATION_LEVELS:
         raise ConfigError(f"interactive.notifications: {i.notifications!r} is not one of "
                           f"{', '.join(NOTIFICATION_LEVELS)}")
+    if not isinstance(i.apps_clock, bool):
+        raise ConfigError(f"interactive.apps_clock: expected true or false, got {i.apps_clock!r}")
+    if not i.apps_clock and i.world != "gaia2":
+        raise ConfigError("interactive.apps_clock false leaves out a Gaia2 app's tool: it needs world: gaia2")
     if i.world != "gaia2":
         return
     if not i.replies:

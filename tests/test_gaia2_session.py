@@ -24,8 +24,8 @@ from subagents_bench.gaia2.world import Note
 from subagents_bench.harness.gaia2 import session_hints
 from subagents_bench.interactive import GAIA2_REPLY_SPEC, GAIA2_WAIT_SPEC, InteractiveOrchestrator
 from subagents_bench.llm import ToolSpec
-from subagents_bench.prompts import (cot_events_note, cot_stamp, gaia2_interactive_prompt, gaia2_request_text,
-                                     time_channel_note)
+from subagents_bench.prompts import (GAIA2_APPS_CLOCK, cot_events_note, cot_stamp, gaia2_interactive_prompt,
+                                     gaia2_request_text, time_channel_note)
 from subagents_bench.records import EpisodeRecorder
 from subagents_bench.tools import ToolOutput
 
@@ -352,6 +352,40 @@ def test_tool_clock_config():
         gaia2_config(tool_clock="yes")
 
 
+# -- without the apps' clock (interactive.apps_clock false) -------------------------------------------
+
+
+def test_no_apps_clock_leaves_out_the_tool_and_its_line(tmp_path):
+    """apps_clock false: the agent's tools are the baseline's without SystemApp__get_current_time, its prompt the
+    baseline's without the tool's sentence; a call to it anyway is an unknown tool that never reaches the apps, and
+    the other tools run as before."""
+    world = FakeWorld(notes_at=())
+    base_cfg, noclock_cfg = gaia2_config(wall_clock_sec=2.5), gaia2_config(apps_clock=False, wall_clock_sec=2.5)
+    specs = [InteractiveOrchestrator(c, world, EpisodeRecorder(tmp_path / n, c, task_name="t"), "/",
+                                     session_hints(world), FakeFactory({ORCH: []})).specs
+             for n, c in (("a", base_cfg), ("b", noclock_cfg))]
+    assert "SystemApp__get_current_time" in [s.name for s in specs[0]]
+    assert specs[1] == [s for s in specs[0] if s.name != "SystemApp__get_current_time"]
+    assert GAIA2_APPS_CLOCK in gaia2_interactive_prompt(base_cfg)
+    assert gaia2_interactive_prompt(noclock_cfg) == gaia2_interactive_prompt(base_cfg).replace(GAIA2_APPS_CLOCK, "")
+    assert "get_current_time" not in gaia2_interactive_prompt(noclock_cfg)
+    _, r, f, w, _ = run_session(tmp_path / "s", noclock_cfg, {ORCH: tool_clock_script()}, FakeWorld(notes_at=()))
+    assert [name for name, _ in w.calls] == ["Calendar__get_events"]  # the clock never reaches the apps
+    clock = [x for x in r["tools"] if x["name"] == "SystemApp__get_current_time"]
+    assert len(clock) == 1 and clock[0]["is_error"]
+    result = [res.content for m in f[ORCH].requests[1]["messages"] if m.role == "tool" for res in m.tool_results]
+    assert result[1].startswith("[error] unknown tool 'SystemApp__get_current_time'")
+    assert f[ORCH].requests[0]["system"] == gaia2_interactive_prompt(noclock_cfg)
+
+
+def test_apps_clock_config():
+    with pytest.raises(ConfigError, match="apps_clock: expected true or false"):
+        gaia2_config(apps_clock="no")
+    with pytest.raises(ConfigError, match="it needs world: gaia2"):
+        make_config(interactive={"apps_clock": False})
+    assert gaia2_config().interactive.apps_clock is True
+
+
 def test_leak_fields_count_the_models_own_stamps():
     from subagents_bench.tool_clock import leak_fields
     got = leak_fields("at [0:12 elapsed] I\ncalendar__get_events ended", "Done [1:02 elapsed].",
@@ -502,10 +536,13 @@ def test_gaia2_specs_and_harbor_command():
     arms = {"single_baseline": (None, "interval", None),
             "single_baseline_cot_event_session": ("session", "events", None),
             "single_baseline_tool_event_session": (None, "interval", "tool_event"),
-            "single_baseline_msg_session": (None, "interval", "msg_interval")}
+            "single_baseline_msg_session": (None, "interval", "msg_interval"),
+            "single_noclock_baseline": (None, "interval", None)}
+    no_clock = {"single_baseline": "single", "single_noclock_baseline": "single_noclock"}  # setting, no clock
     for name, n_tasks in (("gaia2_time_cot", 156), ("gaia2_time_smoke", 2)):
         spec = sweep.load_spec(REPO / f"configs/sweeps/{name}.yaml")
-        assert len(spec.configs) == 4 and len(spec.tasks) == n_tasks and spec.judge == s.judge
+        assert len(spec.configs) == 5 and len(spec.tasks) == n_tasks and spec.judge == s.judge
+        assert {c for c, cfg in spec.configs.items() if not cfg.interactive.apps_clock} == {"single_noclock_baseline"}
         assert spec.configs["single_baseline_msg_session"].interactive.time_interrupt_every_sec == 15  # its X
         assert {c: (cfg.interactive.cot_clock, cfg.interactive.cot_clock_mode, time_channel(cfg.interactive))
                 for c, cfg in spec.configs.items()} == arms
@@ -514,7 +551,8 @@ def test_gaia2_specs_and_harbor_command():
             assert cfg.topology == "single" and i.world == "gaia2" and i.wall_clock_sec == 420
             assert not (i.status_every or i.questions_per_interval or i.self_timer or i.interrupt)
             assert i.respond_within_sec is None
-            assert setting_level(c)[1] == "L0" and clock_of(c)[2] == (None if c == "single_baseline" else "session")
+            assert setting_level(c)[1] == "L0" and clock_of(c)[2] == (None if c in no_clock else "session")
+            assert setting_level(c)[0] == no_clock.get(c, setting_level(c)[0])
     assert not (REPO / "configs/sweeps/gaia2_time_timer.yaml").exists()
     smoke = sweep.load_spec(REPO / "configs/sweeps/gaia2_time_interrupt_smoke.yaml")  # the time interrupt's X
     assert {c: cfg.interactive.time_interrupt_every_sec for c, cfg in smoke.configs.items()} == {

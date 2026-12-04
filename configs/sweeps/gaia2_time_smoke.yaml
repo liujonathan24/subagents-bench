@@ -1,4 +1,4 @@
-# A smoke of gaia2_time_cot before a batch: its four conditions on two scenarios, one single-turn
+# A smoke of gaia2_time_cot before a batch: its five conditions on two scenarios, one single-turn
 # (universe_27_daamy9: six calendar invites arrive over 4 minutes) and one two-turn (universe_22_eb0ae3: the replies
 # come after the agent reports to the user). It checks that the apps' tools, the notifications and the replies to #1
 # reach the records, that the event clock writes its lines, that the tool clock writes a "started" and an "ended"
@@ -21,3 +21,5 @@ conditions:
     interactive: {tool_clock: true}
   single_baseline_msg_session:
     interactive: {time_interrupt_every_sec: 15}
+  single_noclock_baseline:
+    interactive: {apps_clock: false}
