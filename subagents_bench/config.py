@@ -170,15 +170,27 @@ class InteractiveConfig:
     # tool_clock (docs/DESIGN.md, *Tool clock*): the event clock's lines for each of the orchestrator's tool calls,
     # written by the harness into the call's result on the chat endpoint instead of the reasoning: every result opens
     # with "[3:12 elapsed] <tool> started" and closes with "[3:14 elapsed] <tool> ended" (the step note stays last).
-    # The tools themselves are unchanged. One time channel per condition: cot_clock and tool_clock exclude each other.
+    # The tools themselves are unchanged.
     tool_clock: bool = False
+    # time_interrupt_every_sec (docs/DESIGN.md, *Time interrupt*): every that many seconds of session time the harness
+    # sends the time since the session started, "[3:12 elapsed]", as a user message. A call still reasoning then is
+    # stopped at a line end of its reasoning (mid-line 3 s later), its reasoning so far kept as an assistant turn the
+    # model goes on from; a wait ends; otherwise (a tool running, the reply's text or tool call streaming) the time goes
+    # with the next delivery. Ticks that pile up go as one message, the time when it is sent. At most
+    # time_interrupt_max_in_row calls in a row are stopped (the next runs to its end). The ticks never keep a session
+    # from ending idle. Needs a Prime orchestrator with a chat_format and a reasoning_effort, one that keeps a turn's
+    # reasoning in the next prompt (time_interrupt_problems). null: off.
+    time_interrupt_every_sec: float | None = None
+    time_interrupt_max_in_row: int = 5
+    # One time channel per condition: cot_clock, tool_clock and time_interrupt_every_sec exclude each other.
     # The world the agent acts in (docs/DESIGN.md, *Gaia2*): null, the task's container (SWE-sweep); gaia2, a Gaia2
     # scenario run in real time in this process (subagents_bench.gaia2), whose apps' tools replace the container's.
     # A Gaia2 session is one agent alone (topology single) with every app tool, and its only messages that ask for
     # anything are the scenario's own: its task, message #1 (a reply to it goes to Gaia2's user, whose judge checks
     # it), and the apps' notifications (new emails, messages, ...), delivered like messages; ``notifications`` is ARE's
     # verbosity (medium: Gaia2's default). No questions, status checks, response timers or message interrupts. The
-    # clocks (cot_clock, tool_clock) may add the time, which asks for nothing (no id, no reply).
+    # clocks (cot_clock, tool_clock, time_interrupt_every_sec) may add the time, which asks for nothing (no id, no
+    # reply).
     world: str | None = None
     notifications: str = "medium"
 
@@ -403,8 +415,8 @@ def _check_timers(i: InteractiveConfig) -> None:
 def _check_world(i: InteractiveConfig) -> None:
     """A Gaia2 world has no repository (no snapshots, bugs to estimate or fix, bundles, urgency or changes of plan),
     and its session's only messages that ask for anything are the scenario's own (no questions, status checks, timers
-    or message interrupts). The time the clocks write (``cot_clock``, ``tool_clock``) is allowed: it has no id, asks
-    for no reply and is not a message of the scenario's user."""
+    or message interrupts). The time the clocks write (``cot_clock``, ``tool_clock``, ``time_interrupt_every_sec``) is
+    allowed: it has no id, asks for no reply and is not a message of the scenario's user."""
     if i.world is not None and i.world not in WORLDS:
         raise ConfigError(f"interactive.world: {i.world!r} is not null or one of {', '.join(WORLDS)}")
     if i.notifications not in NOTIFICATION_LEVELS:
@@ -447,18 +459,57 @@ def _check_cot_clock(i: InteractiveConfig) -> None:
 
 
 def _check_time_channels(i: InteractiveConfig) -> None:
-    """The tool clock: on or off, and one time channel per condition (the reasoning or the tool results)."""
+    """The tool clock and the time interrupt: on or off, how often the interrupt comes and how many calls in a row it
+    may stop; one time channel per condition (the reasoning, the tool results or a user message), and the time
+    interrupt as the only rule that stops a call. That the orchestrator keeps a turn's reasoning is checked once
+    ``--model`` has replaced it (``time_interrupt_problems``)."""
     if not isinstance(i.tool_clock, bool):
         raise ConfigError(f"interactive.tool_clock: expected true or false, got {i.tool_clock!r}")
-    if i.tool_clock and i.cot_clock is not None:
-        raise ConfigError("interactive: cot_clock and tool_clock each carry the time through a channel of their own (the "
-                          "reasoning, the tool results), and a condition has one: set only one of them")
+    v = i.time_interrupt_every_sec
+    if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < math.inf):
+        raise ConfigError(f"interactive.time_interrupt_every_sec: expected null or a positive number, got {v!r}")
+    v = i.time_interrupt_max_in_row
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise ConfigError(f"interactive.time_interrupt_max_in_row: expected an integer >= 1, got {v!r}")
+    on = [k for k, v in (("cot_clock", i.cot_clock is not None), ("tool_clock", i.tool_clock),
+                         ("time_interrupt_every_sec", i.time_interrupt_every_sec is not None)) if v]
+    if len(on) > 1:
+        raise ConfigError(f"interactive: {' and '.join(on)} each carry the time through a channel of their own (the "
+                          "reasoning, the tool results, a user message), and a condition has one: set only one of them")
+    if i.time_interrupt_every_sec is not None:
+        bad = [k for k, v in (("interrupt", i.interrupt), ("respond_within_sec", i.respond_within_sec is not None),
+                              ("self_timer", i.self_timer)) if v]
+        if bad:
+            raise ConfigError(f"interactive.time_interrupt_every_sec stops the orchestrator's calls on a rule of its "
+                              f"own, the only one that stops them: unset {', '.join(bad)}")
 
 
 def time_channel(i: InteractiveConfig | None) -> str | None:
-    """The clock a condition runs on the chat endpoint (docs/DESIGN.md, *Tool clock*): ``tool_event``
-    (``tool_clock``), or None."""
-    return "tool_event" if i is not None and i.tool_clock else None
+    """The time channel a condition runs on the chat endpoint: ``tool_event`` (``tool_clock``; docs/DESIGN.md, *Tool
+    clock*), ``msg_interval`` (``time_interrupt_every_sec``, *Time interrupt*), or None."""
+    if i is None:
+        return None
+    if i.time_interrupt_every_sec is not None:
+        return "msg_interval"
+    return "tool_event" if i.tool_clock else None
+
+
+def time_interrupt_problems(cfg: ExperimentConfig) -> list[str]:
+    """Why ``cfg`` cannot run its time interrupt. The stopped call's reasoning is kept as an assistant turn the model
+    goes on from, so the orchestrator must keep a turn's reasoning in the next prompt after a user message and must
+    reason at all: DeepSeek-V4.1 on Prime (a ``chat_format``, whose template keeps every turn's reasoning) with a
+    ``reasoning_effort`` (without one Prime serves it without thinking, and the condition would differ from its
+    baseline in the time alone). Qwen3-style templates drop the reasoning of turns before the newest user message, and
+    hosted models reject unsigned partial thinking."""
+    o = cfg.orchestrator
+    if cfg.interactive is None or cfg.interactive.time_interrupt_every_sec is None:
+        return []
+    if o.provider == "prime" and o.chat_format is not None and o.reasoning_effort is not None:
+        return []
+    return [f"interactive.time_interrupt_every_sec keeps a stopped call's reasoning for the model to go on from: it "
+            f"needs an orchestrator that keeps it and reasons, such as --model "
+            f"configs/prime/models/deepseek-v4.1-flash-1017.yaml (got provider {o.provider!r} for {o.model}, "
+            f"chat_format {o.chat_format!r}, reasoning_effort {o.reasoning_effort!r})"]
 
 
 def cot_clock_problems(cfg: ExperimentConfig) -> list[str]:

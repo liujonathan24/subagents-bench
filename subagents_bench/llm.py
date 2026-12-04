@@ -147,7 +147,9 @@ class CallCancel:
     """Lets another thread abort one streaming call: :meth:`cancel` makes the call stop reading at
     its next SSE line, close the HTTP stream and raise :class:`CallInterrupted` (also from a retry's
     backoff). ``acc`` is the attempt's partial reply, read by the recorder for the aborted call;
-    ``cause`` is what stopped it (``message`` or ``timer``: docs/DESIGN.md, *Response timers*)."""
+    ``cause`` is what stopped it (``message`` or ``timer``: docs/DESIGN.md, *Response timers*; ``time``: the call's
+    own ``stop_rule``). ``stop_rule(cancel, now)`` (the time interrupt, docs/DESIGN.md, *Time interrupt*) is
+    checked in the stream after every chunk that carried data (:meth:`check_stop`), so a stop comes at that chunk."""
 
     def __init__(self) -> None:
         self.t_start = time.time()
@@ -156,7 +158,16 @@ class CallCancel:
         self.n_attempts = 0
         self.backoff_sec = 0.0
         self.t_first: float | None = None
+        self.stop_rule: Callable[[CallCancel, float], bool] | None = None
         self._event = threading.Event()
+
+    def check_stop(self, now: float) -> None:
+        """After a chunk that carried data: if the call's ``stop_rule`` says so, stop it here (cause ``time``,
+        CallInterrupted; the caller's ``with`` closes the stream)."""
+        if self.stop_rule is not None and not self.is_set() and self.stop_rule(self, now):
+            self.cause = "time"
+            self.cancel()
+            raise CallInterrupted("stopped by the call's stop rule (the time interrupt)")
 
     def cancel(self) -> None:
         self._event.set()
@@ -459,7 +470,7 @@ class ChatClient:
         """One HTTP attempt. Fails (retryable) once ``request_timeout_sec`` pass without a
         chunk carrying data: Sail attempts hung 468-2015 s on keep-alive bytes alone. With
         ``cancel``, a cancel stops it at the next line (CallInterrupted; leaving the ``with``
-        closes the stream)."""
+        closes the stream), and so does its ``stop_rule`` after a chunk that carried data."""
         acc = _Accumulator()
         t_first: float | None = None
         last = time.time()
@@ -494,6 +505,8 @@ class ChatClient:
                             acc.t_reasoning_end = now
                         if cancel is not None:
                             cancel.t_first = cancel.t_first or now
+                            if cancel.stop_rule is not None:  # the time interrupt: stop at this chunk
+                                cancel.check_stop(now)
                     elif now - last > self.cfg.request_timeout_sec:
                         raise _Retry(f"stalled: no data for {now - last:.0f}s (keep-alive bytes only)", 200)
         except httpx.TransportError as e:

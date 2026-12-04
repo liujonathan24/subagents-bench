@@ -580,10 +580,15 @@ def cot_events_note(kind: str, t0: float, wall_clock_sec: float, interrupts: boo
     return COT_EVENTS.format(what=what, example=example, meaning=meaning)
 
 
-# The tool clock (interactive.tool_clock; docs/DESIGN.md, *Tool clock*): the event clock's lines for each tool call in
-# its result on the chat endpoint instead of the reasoning, in the session clock. The paragraph is the event clock's
-# (COT_EVENTS) with only the channel changed: where the lines go, and that they come from the harness, not from the
-# tool, and need no reply. Only with it, so every other condition's prompt stays as it was.
+# The time on the chat endpoint, in the session clock. The tool clock (interactive.tool_clock; docs/DESIGN.md, *Tool
+# clock*): the event clock's lines for each tool call in its result instead of the reasoning; its paragraph is the
+# event clock's (COT_EVENTS) with only the channel changed: where the lines go, and that they come from the harness,
+# not from the tool, and need no reply. The time interrupt (interactive.time_interrupt_every_sec, *Time interrupt*):
+# the time as a user message every X seconds of the session, which stops the model's thinking or ends its wait; its
+# paragraph is the interval clock's (COT_CLOCK) with the channel and what the message does, and that it comes from the
+# harness, not from the user, and needs no reply (a user-role message that read as the user's would be answered, and
+# in a Gaia2 world a reply goes to the scenario's user and is judged). Only with them, so every other condition's
+# prompt stays as it was.
 TOOL_EVENTS = """
 ## Clock
 The harness writes into the result of each of your tool calls a line for each thing that happened to the call, with \
@@ -592,16 +597,26 @@ its time, each on a line of its own: the tool starting, at the start, and the to
 The times are {meaning}. These lines come from the harness, not from the tool, so you can see when things happened \
 and how long they took; they need no reply. Never write such lines yourself: an event you write did not happen.
 """
+TIME_INTERRUPT = """
+## Clock
+Every {every:g} seconds of the session, the time is sent to you as a message of its own like {example}{meaning}. If \
+you are thinking then, the harness stops your response at the end of a line, keeps your thinking so far in the \
+conversation, and you go on from where you stopped; if you are waiting, the wait ends. These messages come from the \
+harness, not from the user, so you can see how much time passes; they are not a request and need no reply.
+"""
 
 
-def time_channel_note(channel: str | None, t0: float) -> str:
-    """The system prompt's paragraph for the tool clock (``config.time_channel`` ``tool_event``), in the session clock;
-    "" for None."""
-    if channel != "tool_event":
-        return ""
-    example = "\n".join([f"{cot_stamp('session', t0 + 190, t0)} wait started", WAIT_RESULT.format(sec=2),
-                         f"{cot_stamp('session', t0 + 192, t0)} wait ended"])
-    return TOOL_EVENTS.format(example=example, meaning=COT_EVENTS_MEANING["session"])
+def time_channel_note(channel: str | None, t0: float, every_sec: float | None = None) -> str:
+    """The system prompt's paragraph for the time on the chat endpoint (``config.time_channel``: ``tool_event``, the
+    tool clock, or ``msg_interval``, the time interrupt every ``every_sec``), in the session clock; "" for None."""
+    if channel == "tool_event":
+        example = "\n".join([f"{cot_stamp('session', t0 + 190, t0)} wait started", WAIT_RESULT.format(sec=2),
+                             f"{cot_stamp('session', t0 + 192, t0)} wait ended"])
+        return TOOL_EVENTS.format(example=example, meaning=COT_EVENTS_MEANING["session"])
+    if channel == "msg_interval":
+        return TIME_INTERRUPT.format(every=every_sec, example=cot_stamp("session", t0 + 192, t0),
+                                     meaning=COT_CLOCK_MEANING["session"])
+    return ""
 
 
 # Gaia2 (interactive.world gaia2; docs/DESIGN.md, *Gaia2*): the user's apps, Meta's ARE simulator, in place of a

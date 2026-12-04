@@ -360,6 +360,125 @@ def test_leak_fields_count_the_models_own_stamps():
                    "n_arg_stamps": 2, "n_arg_event_lines": 0}
 
 
+# -- the time interrupt (docs/DESIGN.md, *Time interrupt*) ----------------------------------------
+
+
+PRIME = {"provider": "prime", "chat_format": "deepseek-v4.1", "reasoning_effort": "high"}
+
+
+def interrupt_config(every: float, wall: float = 2.5, **interactive: Any):
+    """A Gaia2 session with the time interrupt every ``every`` s, on an orchestrator that keeps a turn's reasoning."""
+    i = {"world": "gaia2", "replies": True, "wall_clock_sec": wall, "end_when_idle": True,
+         "time_interrupt_every_sec": every, **interactive}
+    return make_config(topology="single", interactive=i, budget={"orchestrator_steps": 60}, orchestrator=PRIME)
+
+
+def test_ticks_count_session_time_and_pile_up_into_one():
+    from subagents_bench.time_interrupt import Ticks
+    t = Ticks(100.0, 10.0)
+    assert not t.due(109.9) and t.due(110.0) and t.next_at() == 110.0
+    assert t.take(125.0) == 2 and not t.due(129.9) and t.next_at() == 130.0 and t.take(129.0) == 0
+    assert t.due(130.0) and t.take(131.0) == 1
+
+
+def test_time_stop_cuts_at_a_line_end_and_never_once_the_reply_acts():
+    from types import SimpleNamespace as NS
+    from subagents_bench.time_interrupt import TimeStop
+    due = {"v": False}
+    rule = TimeStop(lambda now: due["v"], line_wait_sec=3.0)
+    acc = NS(reasoning=["Look at it.\n"], text="")
+    cancel = NS(acc=acc, in_tool_call=False)
+    assert not rule(cancel, 1.0)  # no tick due
+    due["v"] = True
+    acc.reasoning.append("Then accept")  # due at this chunk: the cut waits for its line to end
+    assert not rule(cancel, 2.0)
+    acc.reasoning.append(" it.\nAnd more")
+    assert rule(cancel, 2.5) and rule.kept == "Look at it.\nThen accept it.\n" and rule.dropped == len("And more")
+    assert rule.t_due == 2.0 and rule.t_stop == 2.5 and not rule.mid_line
+    mid = TimeStop(lambda now: True, line_wait_sec=3.0)
+    c2 = NS(acc=NS(reasoning=["no line end"], text=""), in_tool_call=False)
+    assert not mid(c2, 1.0) and not mid(c2, 3.9) and mid(c2, 4.0) and mid.mid_line and mid.kept == "no line end"
+    acting = TimeStop(lambda now: True)
+    c3 = NS(acc=NS(reasoning=["thought\n"], text="Done"), in_tool_call=False)
+    assert not acting(c3, 1.0)
+    c3.acc.text = ""
+    assert not acting(c3, 2.0)  # once the text has started, never
+    assert not TimeStop(lambda now: True)(NS(acc=NS(reasoning=[], text=""), in_tool_call=False), 1.0)  # no reasoning
+    assert not TimeStop(lambda now: True)(NS(acc=NS(reasoning=["a\n"], text=""), in_tool_call=True), 1.0)
+
+
+def test_time_interrupt_stops_reasoning_keeps_it_and_ends_waits(tmp_path):
+    """A tick while the model reasons stops the call at a line end and keeps its reasoning as an assistant turn; the
+    time goes as the next user message; a tick during a wait ends the wait; the records count it all."""
+    cfg = interrupt_config(0.6)
+    kept = "Look at the calendar.\nThen accept the invite.\n"
+    first = Reply(latency=1.5, reasoning_at=[(0.1, "Look at the calendar.\n"), (0.7, "Then accept"),
+                                             (0.8, " the invite.\nAnd more")],
+                  tool_calls=[tc("Calendar__get_events")])
+
+    def orch(system, messages, tools):
+        if not any(m.role == "assistant" for m in messages):
+            return first
+        return Reply(tool_calls=[tc("wait", timeout_sec=5)])
+
+    exit_reason, r, f, world, _ = run_session(tmp_path, cfg, {ORCH: orch}, FakeWorld(notes_at=()))
+    reqs = f[ORCH].requests
+    assert reqs[0]["stop_rule"] is not None and "Every 0.6 seconds of the session" in reqs[0]["system"]
+    msgs = reqs[1]["messages"]
+    assert (msgs[-2].role, msgs[-2].content, msgs[-2].reasoning) == ("assistant", "", kept.rstrip())
+    assert msgs[-1].role == "user" and msgs[-1].content == "[0:00 elapsed]"
+    calls = [c for c in r["calls"] if c["role"] == "orchestrator"]
+    stop = calls[0]
+    assert (stop["error"], stop["interrupt_cause"], stop["kept_reasoning_chars"], stop["dropped_reasoning_chars"],
+            stop["stop_mid_line"]) == ("interrupted", "time", len(kept), len("And more"), False)
+    assert stop["t_interrupt_due"] <= stop["t_stop"] and stop["time_chain_pos"] == 0
+    after = calls[1]
+    assert (after["time_chain_pos"], after["n_time_lines"], after["time_message"]) == (1, 1, "[0:00 elapsed]")
+    assert after["time_pause_sec"] is not None and after["time_pause_sec"] >= 0
+    waits = [x for x in r["tools"] if x["name"] == "wait" and not x["is_error"]]
+    assert waits and all(x["t_end"] - x["t_start"] < 1.0 for x in waits)  # each ended by a tick, not its 5 s
+    ep = r["episode"]
+    assert ep["n_time_interrupts"] == 1 and ep["n_time_wait_ends"] >= len(waits) >= 1
+    assert ep["n_time_messages"] >= 2 and ep["n_time_ticks"] >= ep["n_time_messages"]
+    assert [s_["time_message"] for s_ in r["steps"]][:2] == [None, "[0:00 elapsed]"]
+    assert world.to_user == [] and exit_reason == "deadline"
+
+
+def test_time_interrupt_never_keeps_an_idle_session_going(tmp_path):
+    cfg = interrupt_config(0.2, wall=3.0)
+    exit_reason, r, f, _, _ = run_session(tmp_path, cfg, {ORCH: [Reply(text="Nothing to do.")]}, FakeWorld(notes_at=()))
+    assert exit_reason == "idle" and len(f[ORCH].requests) == 1 and r["episode"]["n_time_wait_ends"] == 0
+
+
+def test_time_interrupt_stops_at_most_max_in_row_calls_in_a_row(tmp_path):
+    cfg = interrupt_config(0.3, wall=2.0, time_interrupt_max_in_row=1)
+    long = [(0.05 * k, f"step {k}\n") for k in range(1, 15)]
+
+    def orch(system, messages, tools):
+        return Reply(latency=0.7, reasoning_at=long, tool_calls=[tc("wait", timeout_sec=5)])
+
+    _, r, f, _, _ = run_session(tmp_path, cfg, {ORCH: orch}, FakeWorld(notes_at=()))
+    calls = [c for c in r["calls"] if c["role"] == "orchestrator"]
+    assert calls[0]["interrupt_cause"] == "time"
+    assert calls[1]["time_capped"] and f[ORCH].requests[1]["stop_rule"] is None and calls[1]["error"] is None
+    assert r["episode"]["n_time_chains_capped"] >= 1
+
+
+def test_time_interrupt_config():
+    assert time_channel(interrupt_config(30).interactive) == "msg_interval"
+    with pytest.raises(ConfigError, match="tool_clock and time_interrupt_every_sec"):
+        interrupt_config(30, tool_clock=True)
+    with pytest.raises(ConfigError, match="time_interrupt_every_sec: expected null or a positive number"):
+        interrupt_config(0)
+    from subagents_bench.config import time_interrupt_problems
+    assert time_interrupt_problems(interrupt_config(30)) == []
+    plain = make_config(topology="single", interactive={"world": "gaia2", "replies": True,
+                                                        "time_interrupt_every_sec": 30})
+    assert "keeps a stopped call's reasoning" in time_interrupt_problems(plain)[0]
+    with pytest.raises(ConfigError, match="keeps a stopped call's reasoning"):
+        InteractiveOrchestrator(plain, FakeWorld(), None, "/", [], FakeFactory({}))
+
+
 # -- sweep -----------------------------------------------------------------------------------------
 
 
@@ -395,6 +514,12 @@ def test_gaia2_specs_and_harbor_command():
             assert i.respond_within_sec is None
             assert setting_level(c)[1] == "L0" and clock_of(c)[2] == (None if c == "single_baseline" else "session")
     assert not (REPO / "configs/sweeps/gaia2_time_timer.yaml").exists()
+    smoke = sweep.load_spec(REPO / "configs/sweeps/gaia2_time_interrupt_smoke.yaml")  # the time interrupt's X
+    assert {c: cfg.interactive.time_interrupt_every_sec for c, cfg in smoke.configs.items()} == {
+        "single_baseline_msg_session_every15": 15, "single_baseline_msg_session_every30": 30,
+        "single_baseline_msg_session_every60": 60}
+    assert all(time_channel(cfg.interactive) == "msg_interval" and cfg.interactive.world == "gaia2"
+               for cfg in smoke.configs.values()) and len(smoke.tasks) == 2
 
 
 def test_world_needs_the_gaia2_environment(tmp_path):

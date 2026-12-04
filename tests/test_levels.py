@@ -42,6 +42,8 @@ SUFFIX = {"L0": "baseline", "L1": "eta", "L2": "questions", "L3": "urgent"}
     ("single_baseline_tool_event_session", ("single (session event clock, tool results)", "L0")),
     ("background_hinted_tool_event_utc", ("background_hinted (utc event clock, tool results)", "L2")),
     ("single_baseline_tool_session", (None, None)), ("single_baseline_msg_event_session", (None, None)),
+    # the time interrupt: the time as a user message every X seconds
+    ("single_baseline_msg_session", ("single (session clock, user message)", "L0")),
 ])
 def test_setting_level(condition, want):
     assert setting_level(condition) == want

@@ -125,7 +125,7 @@ class Orchestrator:
 
     def _call_options(self) -> dict[str, Any]:
         """More arguments for this step's ``rec.llm`` (none here: the call is made as it always was). The interactive
-        clock twins add the time interrupt's ``stop_rule`` and the records' ``extra`` fields."""
+        time channels add the time interrupt's ``stop_rule`` and the records' ``extra`` fields."""
         return {}
 
     def _result_text(self, tc: ToolCall, out: ToolOutput) -> str:
@@ -133,7 +133,7 @@ class Orchestrator:
         return out.text
 
     def _step_fields(self) -> dict[str, Any]:
-        """More fields for this step's ``steps.jsonl`` record (none here; the interactive clock twins add theirs)."""
+        """More fields for this step's ``steps.jsonl`` record (none here; the interactive time channels add theirs)."""
         return {}
 
     def _step(self, step: int) -> str | None:

@@ -37,7 +37,8 @@ from typing import IO, Any, Callable
 
 import yaml
 
-from .config import ConfigError, ExperimentConfig, ModelConfig, cot_clock_problems, from_dict, load_model
+from .config import (ConfigError, ExperimentConfig, ModelConfig, cot_clock_problems, from_dict, load_model,
+                     time_interrupt_problems)
 from .cot_clock import CotClock, prompt_parity
 from .hints import (ANSWERS_VERSION, GENERATED, HINTS_DIR_ENV, HintError, fetch_source, generate_questions, generate_reports,
                     grade_replies, load_questions, load_reports, load_subtasks, n_slots, schedule, write_questions,
@@ -231,12 +232,13 @@ def check_interactive(spec: Spec) -> list[str]:
     """Problems that would fail or cut short an interactive condition's trials: a task without
     SWE-sweep subtasks or (``report``) without a generated report per scheduled subtask, a
     harbor agent timeout (the task's ``[agent] timeout_sec`` x the multiplier) that would cancel
-    the session before its own deadline, and the clock in the reasoning without an orchestrator
-    served through raw completions (``cot_clock_problems``)."""
+    the session before its own deadline, the clock in the reasoning without an orchestrator
+    served through raw completions (``cot_clock_problems``), and the time interrupt without one
+    that keeps a stopped call's reasoning (``time_interrupt_problems``)."""
     conds = interactive(spec)
     if not conds:
         return []
-    problems = [f"{c}: {p}" for c, cfg in conds.items() for p in cot_clock_problems(cfg)]
+    problems = [f"{c}: {p}" for c, cfg in conds.items() for p in cot_clock_problems(cfg) + time_interrupt_problems(cfg)]
     longest = max(cfg.interactive.wall_clock_sec for cfg in conds.values())
     for t in spec.tasks:
         task = spec.dataset_path / t
@@ -774,7 +776,8 @@ def run(spec: Spec, jobs: list[tuple[int, str]], dry_run: bool = False, jobs_at_
             say(f"      $ SUBAGENTS_BENCH_CONFIG={_rel(configs_dir / f'{cond}.yaml', spec.root)} {hints_env}"
                 f"{shlex.join(harbor_cmd(spec, job))}")
         return 0
-    clock = [f"{c}: {p}" for c in dict.fromkeys(c for _, c in jobs) for p in cot_clock_problems(spec.configs[c])]
+    clock = [f"{c}: {p}" for c in dict.fromkeys(c for _, c in jobs)
+             for p in cot_clock_problems(spec.configs[c]) + time_interrupt_problems(spec.configs[c])]
     if clock:  # every trial would fail at its start (preflight checks it too, but SKIP_PREFLIGHT=1 skips that)
         for p in clock:
             say(p)

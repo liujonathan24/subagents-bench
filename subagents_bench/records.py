@@ -38,7 +38,7 @@ CHARS_PER_TOKEN = 4.0  # an aborted call's prompt estimate when no earlier call 
 # (DeepSeek-V4.1-Flash, 2026-10-16: median 16, 10th-90th percentile 14-20 over 128 calls)
 TOKENS_PER_CHUNK = 16.0
 ARG_CHARS = 2000  # per string argument of a tool call in its record (the transcript has them whole)
-# the tool clock's counts of stamps and event lines the model wrote itself (tool_clock.leak_fields), summed in
+# the time channels' counts of stamps and event lines the model wrote itself (tool_clock.leak_fields), summed in
 # episode.json
 LEAK_FIELDS = ("n_model_stamps", "n_model_event_lines", "n_text_stamps", "n_text_event_lines", "n_arg_stamps",
                "n_arg_event_lines")
@@ -208,7 +208,7 @@ class EpisodeRecorder:
 
     def llm(self, who: Who, client: Any, system: str, messages: list[Message], tools: list[ToolSpec],
             step: int, interrupt: Callable[[CallCancel], bool] | None = None,
-            clock: Any = None,
+            clock: Any = None, stop_rule: Callable[[CallCancel, float], bool] | None = None,
             extra: Callable[[dict[str, Any], LLMResponse | None, CallCancel | None], dict[str, Any]] | None = None,
             ) -> tuple[LLMResponse, str]:
         """One recorded, stop-aware LLM call -> (response, call_id). A provider or billing
@@ -218,11 +218,15 @@ class EpisodeRecorder:
         CallInterrupted is re-raised carrying ``call_id`` and ``cancel`` (the partial reply).
         With ``clock`` (the clock in the reasoning, cot_clock.py) the record adds the clock's fields,
         and a stop closes the call's stream (a cancel) rather than leave its segments running.
-        ``extra(record, response, cancel)`` (the tool clock) returns more fields for the call's record,
-        whether it ended, was interrupted (response None) or failed (both None)."""
+        ``stop_rule`` (the time interrupt) is checked in the stream after each chunk that carried data
+        (``CallCancel.check_stop``; cause ``time``), recorded as an interrupt. ``extra(record, response,
+        cancel)`` (the tool clock, the time interrupt) returns more fields for the call's record, whether it
+        ended, was interrupted (response None) or failed (both None)."""
         call_id = self.new_id("call")
         base = {"call_id": call_id, **who.fields(), "step": step, "model": client.cfg.model}
-        cancel = CallCancel() if interrupt is not None or clock is not None else None
+        cancel = CallCancel() if interrupt is not None or clock is not None or stop_rule is not None else None
+        if cancel is not None:
+            cancel.stop_rule = stop_rule
         t0 = time.time()
 
         def more(record: dict[str, Any], r: LLMResponse | None, c: CallCancel | None) -> dict[str, Any]:
@@ -384,17 +388,25 @@ class EpisodeRecorder:
                                     n_cot_stamps=sum(c.get("n_stamps") or 0 for c in calls),
                                     n_cot_event_lines=sum(c.get("n_event_lines") or 0 for c in calls))
                 icfg = self.episode["config"]["interactive"]
-                if icfg.get("tool_clock"):  # the tool clock only
+                if icfg.get("tool_clock") or icfg.get("time_interrupt_every_sec") is not None:
                     self.episode.update(self._time_totals(calls))
             self._write_episode()
             return self.episode
 
     def _time_totals(self, calls: list[dict[str, Any]]) -> dict[str, Any]:
-        """The tool clock's episode totals (docs/DATA.md), from the orchestrator's calls and steps."""
+        """The time channels' episode totals (docs/DATA.md), from the orchestrator's calls and steps: the tool
+        clock's lines, and the time interrupt's messages, stops, capped chains and pauses (``n_time_wait_ends``, the
+        waits it ended, comes from the session at its end)."""
         orch = [c for c in calls if c.get("time_channel") is not None]
+        steps = self.records["steps"]
         return {
             "n_time_lines": sum(c.get("n_time_lines") or 0 for c in orch),
-            "n_tool_time_lines": sum(s.get("n_tool_time_lines") or 0 for s in self.records["steps"]),
+            "n_tool_time_lines": sum(s.get("n_tool_time_lines") or 0 for s in steps),
+            "n_time_messages": sum(1 for s in steps if s.get("time_message")),
+            "n_time_ticks": sum(s.get("n_ticks") or 0 for s in steps),
+            "n_time_interrupts": sum(1 for c in orch if c.get("interrupt_cause") == "time"),
+            "n_time_chains_capped": sum(1 for c in orch if c.get("time_capped")),
+            "time_pause_sec": sum(c.get("time_pause_sec") or 0.0 for c in orch),
             **{k: sum(c.get(k) or 0 for c in orch) for k in LEAK_FIELDS},
         }
 

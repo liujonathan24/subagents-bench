@@ -640,6 +640,37 @@ nothing, so the tool clock is allowed in a Gaia2 world and `reply` still answers
 baseline is the time through the tool results; the tool clock minus the event clock is the channel together with the
 decoding path (the chat endpoint against raw completions). Records and columns: docs/DATA.md.
 
+**Time interrupt.** `interactive.time_interrupt_every_sec` (X) sends the time since the session started as a user
+message every X seconds of session time, on the chat endpoint (`config.time_channel` `msg_interval`;
+`subagents_bench/time_interrupt.py`). The ticks come at t0 + X, t0 + 2X, ... (`Ticks`), whatever the agent is doing:
+- the model is reasoning: the call is stopped at the first line end of its reasoning at or after the chunk at which
+  the tick came due, or mid-line `LINE_WAIT_SEC` (3 s) later (`TimeStop`, the call's `stop_rule`, checked on every
+  stream chunk in `ChatClient._attempt`). What the chunk streamed past the cut is dropped. The reasoning up to the cut
+  is kept as an assistant turn of reasoning alone (content "", `reasoning_content` the partial), the next step
+  delivers "[3:12 elapsed]", and the model goes on in a new call;
+- the model is waiting (the `wait` tool or the wait after a reply without a tool call): the wait ends (`_wait` returns
+  `time`), and the next step delivers the time;
+- otherwise (a tool running, the reply's text or tool call already streaming, the call before its first chunk) the
+  time goes with the next delivery.
+The time is the last paragraph of the delivered user message, after the notifications delivered with it, and shows
+when it is sent; ticks that came since the last one go as one message. A call is never stopped once its text or a
+tool call has started, nor one that streamed no reasoning, and after `time_interrupt_max_in_row` (5) stops in a row
+the next call runs to its end. The ticks never keep a session going: an untimed wait returns `idle` before it
+returns `time`, so a session that has nothing left ends as its baseline's would. A paragraph at the end of the system
+prompt (`prompts.time_channel_note`) says so in the interval clock's words (`COT_CLOCK`) with the channel and what the
+message does: it comes from the harness, not from the user, and needs no reply. The message interrupt and the
+response timers are refused with it, so it is the only rule that stops a call, and a condition has at most one of
+`cot_clock`, `tool_clock` and the time interrupt. A stopped call cannot go on in place on the chat endpoint, so each
+stop costs a new request (the prefill, mostly from Prime's prefix cache: `time_pause_sec`) and an orchestrator step,
+and the model goes on from a closed turn and a user message, not mid-reasoning. It needs an orchestrator that keeps
+an earlier turn's reasoning: Prime with a `chat_format` and a `reasoning_effort` (`config.time_interrupt_problems`;
+DeepSeek-V4.1 keeps every turn's reasoning, and without `reasoning_effort` Prime serves it without thinking). Qwen's
+templates drop earlier turns' reasoning, so the kept partial would vanish there. The time interrupt minus the
+baseline is the time as a user message together with its stops and woken waits; each stop is a cue of its own (the
+turn ended) that a stamp in the reasoning is not. The analysis counts each call of a chain of stops as a call
+(`orch_think_mean_sec` leaves out the stopped ones, which end `interrupted`). X is chosen by
+`gaia2_time_interrupt_smoke` (15, 30 and 60 s).
+
 **Background subagents.** With `subagent.spawn_mode: background` (parallel
 strategy only), `spawn_subagents` starts each granted instruction on a pool
 of `max_concurrent` threads and returns at once, naming the subagents;
@@ -1467,9 +1498,10 @@ agent runs. The only messages that ask for anything are the scenario's own,
 its task (#1) and the apps' notifications, so it has no levels: config refuses
 status checks, questions, response timers, the message interrupt, subagents
 and a restricted tool set in a world (*Not supported* below). The clocks in
-the reasoning work as in a SWE-sweep session, and so does the tool clock
-(*Tool clock*), which writes the time into the tool results: it has no id,
-asks for nothing, and `reply` still answers only #1.
+the reasoning work as in a SWE-sweep session, and so do the tool clock (*Tool
+clock*), which writes the time into the tool results, and the time interrupt
+(*Time interrupt*), which sends it as a user message: it has no id, asks for
+nothing, and `reply` still answers only #1.
 
 **Tasks.** `scripts/get_gaia2.sh` (`subagents-bench gaia2-tasks`) writes one
 harbor task dir per scenario, `gaia2-time__<universe_id>`, at a pinned commit of
