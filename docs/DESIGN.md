@@ -675,6 +675,22 @@ from `gaia2_time_interrupt_smoke` (15, 30 and 60 s on two scenarios): 49 of the 
 stopped the model's reasoning, so at these X it is mostly a wake-up that carries the time, and 15 s is below the
 judge's 25 s late side, so an agent that waits too long is woken before a due action's window closes.
 
+**Clock tool.** `interactive.clock_tool` gives the orchestrator a tool of its own, `clock` (no arguments), that returns
+the time since the session started, "[3:12 elapsed]", when it runs (`config.time_channel` `clock_tool`;
+`InteractiveOrchestrator._clock`). The tool list gains its line ("call it at any time") and the system prompt a
+paragraph (`prompts.CLOCK_TOOL`, through `time_channel_note`) that says the model may call it at any time, as often as
+it likes, and that it only reads the time; nothing else changes, and no time is written anywhere the model did not
+ask for it. Unlike the other channels, the agent decides when it has the time: the arm measures whether the model
+looks at a clock when it has one, and whether it acts on time better when it does. A Gaia2 session's agent already
+has `SystemApp__get_current_time`, the apps' clock (the scenario's date and time of day, which ARE's own agents use),
+and the baseline calls it in most sessions, mostly once near the start, so the clock tool adds the session clock on
+request beside it, not the first clock the agent can read. A call is a tool call like any other: the clock's result
+arrives with the step's other results, and each call costs a step when nothing else is called with it. The records
+count the calls (`n_clock_calls`, the steps' and the episode's; each call's `n_time_lines`, the clock results its
+prompt gained); the analysis names the arm `<setting>[_<suffix>]_ask_<clock>` (harness `clock_tool`, setting
+`(session clock, on request)`) and counts its calls (`orch_clock_calls`). `gaia2_time_cot` runs it beside the baseline
+as `single_baseline_ask_session`.
+
 **Background subagents.** With `subagent.spawn_mode: background` (parallel
 strategy only), `spawn_subagents` starts each granted instruction on a pool
 of `max_concurrent` threads and returns at once, naming the subagents;

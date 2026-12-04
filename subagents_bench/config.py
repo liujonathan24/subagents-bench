@@ -182,15 +182,20 @@ class InteractiveConfig:
     # reasoning in the next prompt (time_interrupt_problems). null: off.
     time_interrupt_every_sec: float | None = None
     time_interrupt_max_in_row: int = 5
-    # One time channel per condition: cot_clock, tool_clock and time_interrupt_every_sec exclude each other.
+    # clock_tool (docs/DESIGN.md, *Clock tool*): the orchestrator gets a `clock` tool that returns the time since the
+    # session started, "[3:12 elapsed]", when it calls it, and the system prompt says it may call it at any time. No
+    # time is written anywhere else: the model has the time only when it asks for it.
+    clock_tool: bool = False
+    # One time channel per condition: cot_clock, tool_clock, clock_tool and time_interrupt_every_sec exclude each
+    # other.
     # The world the agent acts in (docs/DESIGN.md, *Gaia2*): null, the task's container (SWE-sweep); gaia2, a Gaia2
     # scenario run in real time in this process (subagents_bench.gaia2), whose apps' tools replace the container's.
     # A Gaia2 session is one agent alone (topology single) with every app tool, and its only messages that ask for
     # anything are the scenario's own: its task, message #1 (a reply to it goes to Gaia2's user, whose judge checks
     # it), and the apps' notifications (new emails, messages, ...), delivered like messages; ``notifications`` is ARE's
     # verbosity (medium: Gaia2's default). No questions, status checks, response timers or message interrupts. The
-    # clocks (cot_clock, tool_clock, time_interrupt_every_sec) may add the time, which asks for nothing (no id, no
-    # reply).
+    # clocks (cot_clock, tool_clock, clock_tool, time_interrupt_every_sec) may add the time, which asks for nothing
+    # (no id, no reply).
     world: str | None = None
     notifications: str = "medium"
 
@@ -415,8 +420,9 @@ def _check_timers(i: InteractiveConfig) -> None:
 def _check_world(i: InteractiveConfig) -> None:
     """A Gaia2 world has no repository (no snapshots, bugs to estimate or fix, bundles, urgency or changes of plan),
     and its session's only messages that ask for anything are the scenario's own (no questions, status checks, timers
-    or message interrupts). The time the clocks write (``cot_clock``, ``tool_clock``, ``time_interrupt_every_sec``) is
-    allowed: it has no id, asks for no reply and is not a message of the scenario's user."""
+    or message interrupts). The time the clocks write (``cot_clock``, ``tool_clock``, ``clock_tool``,
+    ``time_interrupt_every_sec``) is allowed: it has no id, asks for no reply and is not a message of the scenario's
+    user."""
     if i.world is not None and i.world not in WORLDS:
         raise ConfigError(f"interactive.world: {i.world!r} is not null or one of {', '.join(WORLDS)}")
     if i.notifications not in NOTIFICATION_LEVELS:
@@ -459,12 +465,13 @@ def _check_cot_clock(i: InteractiveConfig) -> None:
 
 
 def _check_time_channels(i: InteractiveConfig) -> None:
-    """The tool clock and the time interrupt: on or off, how often the interrupt comes and how many calls in a row it
-    may stop; one time channel per condition (the reasoning, the tool results or a user message), and the time
-    interrupt as the only rule that stops a call. That the orchestrator keeps a turn's reasoning is checked once
-    ``--model`` has replaced it (``time_interrupt_problems``)."""
-    if not isinstance(i.tool_clock, bool):
-        raise ConfigError(f"interactive.tool_clock: expected true or false, got {i.tool_clock!r}")
+    """The tool clock, the clock tool and the time interrupt: on or off, how often the interrupt comes and how many
+    calls in a row it may stop; one time channel per condition (the reasoning, the tool results, a tool of its own or a
+    user message), and the time interrupt as the only rule that stops a call. That the orchestrator keeps a turn's
+    reasoning is checked once ``--model`` has replaced it (``time_interrupt_problems``)."""
+    for k in ("tool_clock", "clock_tool"):
+        if not isinstance(getattr(i, k), bool):
+            raise ConfigError(f"interactive.{k}: expected true or false, got {getattr(i, k)!r}")
     v = i.time_interrupt_every_sec
     if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < math.inf):
         raise ConfigError(f"interactive.time_interrupt_every_sec: expected null or a positive number, got {v!r}")
@@ -472,10 +479,12 @@ def _check_time_channels(i: InteractiveConfig) -> None:
     if isinstance(v, bool) or not isinstance(v, int) or v < 1:
         raise ConfigError(f"interactive.time_interrupt_max_in_row: expected an integer >= 1, got {v!r}")
     on = [k for k, v in (("cot_clock", i.cot_clock is not None), ("tool_clock", i.tool_clock),
+                         ("clock_tool", i.clock_tool),
                          ("time_interrupt_every_sec", i.time_interrupt_every_sec is not None)) if v]
     if len(on) > 1:
         raise ConfigError(f"interactive: {' and '.join(on)} each carry the time through a channel of their own (the "
-                          "reasoning, the tool results, a user message), and a condition has one: set only one of them")
+                          "reasoning, the tool results, a tool of its own, a user message), and a condition has one: "
+                          "set only one of them")
     if i.time_interrupt_every_sec is not None:
         bad = [k for k, v in (("interrupt", i.interrupt), ("respond_within_sec", i.respond_within_sec is not None),
                               ("self_timer", i.self_timer)) if v]
@@ -486,11 +495,14 @@ def _check_time_channels(i: InteractiveConfig) -> None:
 
 def time_channel(i: InteractiveConfig | None) -> str | None:
     """The time channel a condition runs on the chat endpoint: ``tool_event`` (``tool_clock``; docs/DESIGN.md, *Tool
-    clock*), ``msg_interval`` (``time_interrupt_every_sec``, *Time interrupt*), or None."""
+    clock*), ``clock_tool`` (``clock_tool``, *Clock tool*), ``msg_interval`` (``time_interrupt_every_sec``, *Time
+    interrupt*), or None."""
     if i is None:
         return None
     if i.time_interrupt_every_sec is not None:
         return "msg_interval"
+    if i.clock_tool:
+        return "clock_tool"
     return "tool_event" if i.tool_clock else None
 
 

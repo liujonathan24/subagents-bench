@@ -44,6 +44,9 @@ SUFFIX = {"L0": "baseline", "L1": "eta", "L2": "questions", "L3": "urgent"}
     ("single_baseline_tool_session", (None, None)), ("single_baseline_msg_event_session", (None, None)),
     # the time interrupt: the time as a user message every X seconds
     ("single_baseline_msg_session", ("single (session clock, user message)", "L0")),
+    # the clock tool: the time when the model asks for it
+    ("single_baseline_ask_session", ("single (session clock, on request)", "L0")),
+    ("single_baseline_ask_event_session", (None, None)),
 ])
 def test_setting_level(condition, want):
     assert setting_level(condition) == want

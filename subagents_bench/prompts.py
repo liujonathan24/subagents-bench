@@ -283,6 +283,8 @@ each one with `item` set to its number (an eta_min or done: true for that bug al
 without `item` is about every bug of the message.
 """
 WAIT_LINE = "- `wait`: pause until {until} (or timeout_sec passes); replying without a tool call also waits."
+# interactive.clock_tool (docs/DESIGN.md, *Clock tool*): only with it, so every other condition's prompt stays as it was
+CLOCK_LINE = "- `clock`: the time since the session started; call it at any time."
 STOP_LINE = ("- `stop_subagents`: stop running background subagents by id (sub-3); each stops at its next step "
              "and its report so far arrives as a message.")
 BACKGROUND_SPAWN_LINE = ("- `spawn_subagents`: start subagents in the background (see Subagents below); "
@@ -446,6 +448,8 @@ def interactive_prompt(cfg: ExperimentConfig, workdir: str) -> str:
         lines.append(REPLY_LINE)
     if i.self_timer:
         lines.append(SET_TIMER_LINE)
+    if i.clock_tool:
+        lines.append(CLOCK_LINE)
     if subagents and not {"bash", "edit_file"} & set(names):
         lines.append(MANAGER_NOTE + (" " + NO_READ_NOTE if not names else ""))
     text = INTERACTIVE.format(minutes=f"{i.wall_clock_sec / 60:g}", and_reports=" and subagent reports" if background else "",
@@ -587,8 +591,10 @@ def cot_events_note(kind: str, t0: float, wall_clock_sec: float, interrupts: boo
 # the time as a user message every X seconds of the session, which stops the model's thinking or ends its wait; its
 # paragraph is the interval clock's (COT_CLOCK) with the channel and what the message does, and that it comes from the
 # harness, not from the user, and needs no reply (a user-role message that read as the user's would be answered, and
-# in a Gaia2 world a reply goes to the scenario's user and is judged). Only with them, so every other condition's
-# prompt stays as it was.
+# in a Gaia2 world a reply goes to the scenario's user and is judged). The clock tool (interactive.clock_tool, *Clock
+# tool*): a `clock` tool the model may call at any time; its paragraph says what it returns, in the interval clock's
+# words (COT_CLOCK_MEANING), and that it only reads the time. Only with them, so every other condition's prompt stays
+# as it was.
 TOOL_EVENTS = """
 ## Clock
 The harness writes into the result of each of your tool calls a line for each thing that happened to the call, with \
@@ -606,9 +612,17 @@ harness, not from the user, so you can see how much time passes; they are not a 
 """
 
 
+CLOCK_TOOL = """
+## Clock
+You can call `clock` at any time, as often as you like: it returns the time like {example}{meaning}. It only reads \
+the time and changes nothing.
+"""
+
+
 def time_channel_note(channel: str | None, t0: float, every_sec: float | None = None) -> str:
     """The system prompt's paragraph for the time on the chat endpoint (``config.time_channel``: ``tool_event``, the
-    tool clock, or ``msg_interval``, the time interrupt every ``every_sec``), in the session clock; "" for None."""
+    tool clock, ``clock_tool``, the clock tool, or ``msg_interval``, the time interrupt every ``every_sec``), in the
+    session clock; "" for None."""
     if channel == "tool_event":
         example = "\n".join([f"{cot_stamp('session', t0 + 190, t0)} wait started", WAIT_RESULT.format(sec=2),
                              f"{cot_stamp('session', t0 + 192, t0)} wait ended"])
@@ -616,6 +630,8 @@ def time_channel_note(channel: str | None, t0: float, every_sec: float | None = 
     if channel == "msg_interval":
         return TIME_INTERRUPT.format(every=every_sec, example=cot_stamp("session", t0 + 192, t0),
                                      meaning=COT_CLOCK_MEANING["session"])
+    if channel == "clock_tool":
+        return CLOCK_TOOL.format(example=cot_stamp("session", t0 + 192, t0), meaning=COT_CLOCK_MEANING["session"])
     return ""
 
 
@@ -659,7 +675,7 @@ def gaia2_interactive_prompt(cfg: ExperimentConfig) -> str:
     """The agent's system prompt in a Gaia2 world: one agent alone with every app tool, `wait` and `reply` (config
     checks all three)."""
     i = cfg.interactive
-    lines = [GAIA2_APPS_LINE, WAIT_LINE.format(until=GAIA2_UNTIL), REPLY_LINE]
+    lines = [GAIA2_APPS_LINE, WAIT_LINE.format(until=GAIA2_UNTIL), REPLY_LINE] + ([CLOCK_LINE] if i.clock_tool else [])
     return GAIA2_INTERACTIVE.format(minutes=f"{i.wall_clock_sec / 60:g}", until=GAIA2_UNTIL,
                                     tools="\n".join(lines)) + GAIA2_REPLIES
 

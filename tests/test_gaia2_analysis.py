@@ -273,6 +273,7 @@ def test_no_gaia2_session_no_gaia2_tables(tmp_path):
     ("single_baseline_cot_event_session", "single (session event clock)", "event", "session"),
     ("single_baseline_tool_event_session", "single (session event clock, tool results)", "tool_event", "session"),
     ("single_baseline_msg_session", "single (session clock, user message)", "msg_interval", "session"),
+    ("single_baseline_ask_session", "single (session clock, on request)", "clock_tool", "session"),
 ])
 def test_condition_names_of_the_gaia2_sweeps(cond, setting, harness, clock):
     """The Gaia2 sweeps' conditions (gaia2_time, gaia2_time_cot): one agent alone (setting ``single``) at L0, without
@@ -317,6 +318,27 @@ def test_tables_of_the_tool_clock(tmp_path):
     eps = by_condition(tables["episodes"])
     assert (eps[TOOL]["orch_time_lines"], eps[TOOL]["orch_arg_stamps"]) == (4, 1)
     assert (eps["single_baseline"]["orch_time_lines"], eps["single_baseline"]["orch_arg_stamps"]) == (0, 0)
+
+
+ASK = "single_baseline_ask_session"
+
+
+def test_tables_of_the_clock_tool(tmp_path):
+    """gaia2_time_cot's clock tool gets its own rows, named by its channel, and orch_clock_calls counts the clock calls
+    that returned the time (0 for the baseline)."""
+    j = tmp_path / "jobs" / "gaia2_time_cot"
+    solved_session(j)
+    d = solved_session(j, cond=ASK)
+    tools = [json.loads(x) for x in (d / "agent" / "tools.jsonl").read_text().splitlines()]
+    clock = {**tools[0], "tool_call_id": "clock-1", "name": "clock", "arguments": {}, "is_error": False}
+    jl(d / "agent" / "tools.jsonl", tools + [clock, {**clock, "tool_call_id": "clock-2"},
+                                             {**clock, "tool_call_id": "clock-3", "is_error": True}])
+    tables = build_tables(load_trials(j), PRICES)
+    lv = {r["condition"]: (r["setting"], r["level"], r["base_setting"], r["clock_harness"], r["clock"])
+          for _, r in tables["levels"].iterrows()}
+    assert lv[ASK] == ("single (session clock, on request)", "L0", "single", "clock_tool", "session")
+    eps = by_condition(tables["episodes"])
+    assert (eps[ASK]["orch_clock_calls"], eps["single_baseline"]["orch_clock_calls"]) == (2, 0)
 
 
 # --- the final figures and costs, and crash guards for empty tables ------------------------------

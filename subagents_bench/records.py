@@ -388,20 +388,21 @@ class EpisodeRecorder:
                                     n_cot_stamps=sum(c.get("n_stamps") or 0 for c in calls),
                                     n_cot_event_lines=sum(c.get("n_event_lines") or 0 for c in calls))
                 icfg = self.episode["config"]["interactive"]
-                if icfg.get("tool_clock") or icfg.get("time_interrupt_every_sec") is not None:
+                if icfg.get("tool_clock") or icfg.get("clock_tool") or icfg.get("time_interrupt_every_sec") is not None:
                     self.episode.update(self._time_totals(calls))
             self._write_episode()
             return self.episode
 
     def _time_totals(self, calls: list[dict[str, Any]]) -> dict[str, Any]:
         """The time channels' episode totals (docs/DATA.md), from the orchestrator's calls and steps: the tool
-        clock's lines, and the time interrupt's messages, stops, capped chains and pauses (``n_time_wait_ends``, the
-        waits it ended, comes from the session at its end)."""
+        clock's lines, the clock tool's calls, and the time interrupt's messages, stops, capped chains and pauses
+        (``n_time_wait_ends``, the waits it ended, comes from the session at its end)."""
         orch = [c for c in calls if c.get("time_channel") is not None]
         steps = self.records["steps"]
         return {
             "n_time_lines": sum(c.get("n_time_lines") or 0 for c in orch),
             "n_tool_time_lines": sum(s.get("n_tool_time_lines") or 0 for s in steps),
+            "n_clock_calls": sum(s.get("n_clock_calls") or 0 for s in steps),
             "n_time_messages": sum(1 for s in steps if s.get("time_message")),
             "n_time_ticks": sum(s.get("n_ticks") or 0 for s in steps),
             "n_time_interrupts": sum(1 for c in orch if c.get("interrupt_cause") == "time"),

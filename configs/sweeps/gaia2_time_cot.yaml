@@ -1,5 +1,6 @@
-# The proposed experiment: the time since the session started on Gaia2, in the reasoning, in the tool results or as a
-# user message (docs/DESIGN.md, *Clock in the reasoning*, *Event clock*, *Tool clock*, *Time interrupt*). gaia2_time's
+# The proposed experiment: the time since the session started on Gaia2, in the reasoning, in the tool results, as a
+# user message or from a tool the agent calls (docs/DESIGN.md, *Clock in the reasoning*, *Event clock*, *Tool clock*,
+# *Time interrupt*, *Clock tool*). gaia2_time's
 # sessions (the task alone, 7 minutes, one agent with every app tool) with the time written by the harness: a line per
 # event ("[3:12 elapsed] wait ended") or the time alone ("[3:12 elapsed]"):
 #   single_baseline                     the same-batch control: no clock, the chat endpoint
@@ -12,13 +13,18 @@
 #   single_baseline_msg_session         the time interrupt: every 15 s of the session, "[3:12 elapsed]" as a user
 #                                       message, which stops the model's reasoning at a line end (its reasoning kept)
 #                                       or ends a wait (the chat endpoint)
+#   single_baseline_ask_session         the clock tool: a `clock` tool that returns "[3:12 elapsed]", which the
+#                                       system prompt says the agent may call at any time; no time written anywhere
+#                                       else (the chat endpoint, the baseline's tools otherwise, the apps'
+#                                       SystemApp__get_current_time included)
 # The interrupt's X, 15 s, from gaia2_time_interrupt_smoke (15, 30 and 60 s): below the judge's 25 s late side, so an
 # agent that waits too long is woken before a due action's window closes. Its ticks mostly end waits (49 of 50 in the
 # smoke), so it is mostly a wake-up that carries the time.
 # The contrasts: each clock against single_baseline (what the time adds through that channel), and the two event
 # clocks against each other (the channel, with the decoding path: raw completions against the chat endpoint). The baseline's
 # last tool result of a step already ends with "[m:ss of 7:00 elapsed]" and its notifications carry "[m:ss elapsed]",
-# so the tool clock adds each tool call's start and the end of every call, not only the step's last. 4 jobs of 156
+# so the tool clock adds each tool call's start and the end of every call, not only the step's last; the clock tool
+# adds the session time on request, beside SystemApp__get_current_time's apps' time. 5 jobs of 156
 # sessions. Needs a Prime model with a chat_format and a reasoning_effort (the event clock's raw completions, the
 # interrupt's kept reasoning):
 #   scripts/run_experiment.sh configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
@@ -37,3 +43,5 @@ conditions:
     interactive: {tool_clock: true}
   single_baseline_msg_session:
     interactive: {time_interrupt_every_sec: 15}
+  single_baseline_ask_session:
+    interactive: {clock_tool: true}

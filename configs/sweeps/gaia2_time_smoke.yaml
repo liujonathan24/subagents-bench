@@ -1,9 +1,10 @@
-# A smoke of gaia2_time_cot before a batch: its four conditions on two scenarios, one single-turn
+# A smoke of gaia2_time_cot before a batch: its five conditions on two scenarios, one single-turn
 # (universe_27_daamy9: six calendar invites arrive over 4 minutes) and one two-turn (universe_22_eb0ae3: the replies
 # come after the agent reports to the user). It checks that the apps' tools, the notifications and the replies to #1
 # reach the records, that the event clock writes its lines, that the tool clock writes a "started" and an "ended"
 # line into every tool result (n_tool_time_lines, two per tool call), that the time interrupt's ticks stop reasoning
-# or end waits (n_time_interrupts, n_time_wait_ends), that nobody answers the time (no `reply` to #1
+# or end waits (n_time_interrupts, n_time_wait_ends), that the clock tool returns the session time when called
+# (n_clock_calls, n_time_lines), that nobody answers the time (no `reply` to #1
 # more than the baseline's, no stamps in the apps' actions: n_arg_stamps), and that the verdict and rewards are
 # written.
 #   scripts/run_experiment.sh configs/sweeps/gaia2_time_smoke.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
@@ -21,3 +22,5 @@ conditions:
     interactive: {tool_clock: true}
   single_baseline_msg_session:
     interactive: {time_interrupt_every_sec: 15}
+  single_baseline_ask_session:
+    interactive: {clock_tool: true}
