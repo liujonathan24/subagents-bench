@@ -33,6 +33,7 @@ from .panel import GIVEN
 
 NAME = "connectk-train"
 NAME_IMITATION = "connectk-imitate"
+NAME_OPEN = "connectk-open"  # any method: PPO and the online imitation tools (handout_open), own model.py
 NAME_ONLINE = "connectk-online"  # v3: the imitation task with online steering (handout_v3), no time in the tools
 HERE = Path(__file__).resolve().parent
 HANDOUT_BOTS = ("random", *GIVEN, "balanced")  # balanced: connectk's `check` plays it
@@ -85,12 +86,12 @@ IGNORE = shutil.ignore_patterns("_build", "__pycache__", "*.pyc", ".DS_Store")
 
 
 def write_task(out: Path, image: str, agent_timeout: float = 7200.0, imitation: bool = False,
-               online: bool = False) -> Path:
+               online: bool = False, open_task: bool = False) -> Path:
     ck = connectk_dir()
     if not (ck / "connectk" / "core.py").is_file():
         raise SystemExit(f"no connect-k checkout at {ck}: run scripts/get_connectk.sh")
-    handout = "handout_v3" if online else "handout_v2" if imitation else "handout"
-    task = out / (NAME_ONLINE if online else NAME_IMITATION if imitation else NAME)
+    handout = "handout_open" if open_task else "handout_v3" if online else "handout_v2" if imitation else "handout"
+    task = out / (NAME_OPEN if open_task else NAME_ONLINE if online else NAME_IMITATION if imitation else NAME)
     if task.exists():
         shutil.rmtree(task)
     env, tests = task / "environment", task / "tests"
@@ -131,8 +132,9 @@ def main() -> None:
     ap.add_argument("--image", required=True, help="the task image, as `prime images push` names it")
     ap.add_argument("--imitation", action="store_true", help="the imitation task (handout_v2)")
     ap.add_argument("--online", action="store_true", help="the online imitation task (handout_v3)")
+    ap.add_argument("--open", action="store_true", help="the open task, any method (handout_open)")
     args = ap.parse_args()
-    print(write_task(args.out, args.image, imitation=args.imitation, online=args.online))
+    print(write_task(args.out, args.image, imitation=args.imitation, online=args.online, open_task=args.open))
 
 
 if __name__ == "__main__":
