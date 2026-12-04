@@ -4,7 +4,7 @@ are the judge's own (its windows from its matching, after judging), also with ev
 hurried when every action is on time; a late action is hurried once, 5 s after it is due, and followed once done in
 its window; one done outside its window is done_off and its children stay blocked; the count gate. Three scenarios by
 default (single-turn with ENV-anchored deletes and a message, two-turn with an agent-anchored action, cross-turn
-placeholders); every one with ``SB_GAIA2_DUE_ALL=1`` (the 156 that pass the judge: a few minutes)."""
+placeholders); every one with ``SB_GAIA2_DUE_ALL=1`` (the 156 that pass the judge: about 10 minutes)."""
 
 from __future__ import annotations
 
