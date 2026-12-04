@@ -169,6 +169,96 @@ tests, with no scipy). `steal_sessions.py JOBS...` writes the CPU steal of each 
   busy). With `posts`, they ran long commands in the foreground (55% of the budget, CPU 56% busy). With `base`, half
   of the budget is lost after the agent ends the session.
 
+## The imitation task (`connectk-imitate`)
+
+The PPO task gave weak networks: most scored below 0.25, and the agents with time often turned to hand-written
+rules or the engine's bots. The imitation task follows the recipe that worked best for the connect-k organizers
+(winners-only imitation of strong bots). The steps are fixed, and the agent chooses how long each takes.
+
+1. **Bots and data** (`handout_v2/gen_data.py`). The agent writes bots (styles of `connectk.core.bot_params`) to a
+   JSON file. The task text gives a list of ideas: a threat-space searcher, alpha-beta, MCTS, a planner, a
+   defender, an attacker, a center player, noisy copies and weak opponents with `"keep": false`. The script plays
+   the bots against each other on all cores and keeps the moves of the side that won (both sides of a draw).
+2. **Imitation learning** (`handout_v2/clone.py`). Cross-entropy to the move played plus 0.5 × the squared error of
+   the value to the result, a random left-right mirror, Adam with a cosine learning rate over `--minutes`. It saves
+   a submission folder every 30 s and reads new data at each save.
+
+**The grader uses its own network.** `task.py --imitation` puts `handout_v2/model.py` into `tests/`, and the grader
+loads the submitted `weights.pt` and the `make_net` arguments of `config.json` (`hidden`, `layers`) into it. The
+harness copies the same `model.py` to `/usr/local/share/connectk/model.py`, and `submit` checks the weights against
+it. A `model.py` in the submission folder has no effect. This closes the loopholes of the PPO task (the engine's
+bots or a search in `forward`) and also excludes hand-written rules.
+
+**The harness.** `interactive.connectk_handout: handout_v2` copies `gen_data.py`, `clone.py`, `bots.json` and
+`model.py` to `/workspace` (and removes `train.py`). The image is the same as for the PPO task.
+
+**Speed on Prime** (one core of the task image, games of a bot against itself): threat-space search with 1,000
+nodes 93 games/s, with 10,000 nodes 10; alpha-beta depth 4 247, depth 6 31; MCTS 200 playouts 33, 800 playouts 9;
+the rule bots (planner, defender, attacker, center) 2,100 to 3,600. With the example `bots.json` (threats, planner,
+and sloppy not kept), `gen_data.py` wrote 3.2M positions in 2 minutes on 4 cores. Then 2 minutes of `clone.py`
+(48,000 steps of 256) copied 82% of the moves, `submit` accepted the folder, and the network scored 0.33 against
+the given bots (16 openings). Through the grader (1.5 minutes of data, then 2.5 minutes of cloning in 2 runs), the
+held-out score was 0.29 and the given score 0.34.
+
+**Work record.** `gen_data.py` and `clone.py` append a line to `/var/lib/sb/work.jsonl` for each shard and each save
+(positions and games, training steps and samples), and `clone.py` writes `train.json` into each submission folder
+(its steps, samples and data size, with the steps behind `--init` added). The grader puts the totals by the deadline
+(`work_*`), by the last submission (`work_at_submit_*`) and behind the graded network (`graded_*`) into
+`reward.json`. The study uses them to ask if a clock makes the agent do more work, and if the work explains the
+score.
+
+**Runs.** `configs/sweeps/connectk_imitate.yaml`: the 4 time conditions at 20 minutes, 15 rounds each.
+`configs/sweeps/connectk_imitate_b600.yaml`: the same at 10 minutes.
+
+`graded_*` turned out to be a poor count. Some agents copy weights between folders or write their own `train.json`,
+so a graded network can show 0 steps. The analysis uses `work_at_submit_*`.
+
+### Results of the imitation task (`data/connectk/imitate_sweep/v2_sessions.csv`)
+
+60 sessions (4 conditions × 15, 20 minutes), all graded, all a network. The p values are two-sided Mann-Whitney
+tests. `scripts/connectk_analysis/v2_analysis.py jobs/connectk_imitate OUT` prints the tables and tests and
+writes `v2_sessions.csv`. `v2_figs.py OUT` draws the score and work figures.
+
+| Condition | Held-out score | Share of the budget used | Last submission | Positions generated (median) | Training steps by the last submission |
+|---|---|---|---|---|---|
+| `base` | 0.22 | 74% | 14.3 min | 0.58M | 141k |
+| `clock` | 0.23 | 88% | 17.3 min | 0.53M | 117k |
+| `posts` | 0.22 | 90% | 17.8 min | 0.51M | 181k |
+| `events` | 0.30 | 90% | 17.8 min | 0.52M | 141k |
+
+- Every clock makes the agent use more of the budget (`base` against the 3 clocks, p = 0.006). `posts` and `clock`
+  use the same share (p = 1.0). In the PPO task, `clock` used only 59% to 71%.
+- The extra time did not become more work. The positions generated do not differ (`base` against the clocks,
+  p = 0.72; `posts` against `clock`, p = 0.87).
+- Only `events` raised the score (against `clock` p = 0.023, against `posts` p = 0.031, against `base` p = 0.078).
+  `base`, `clock` and `posts` do not differ (p of 0.8 or more).
+- Over all sessions, the score goes with the positions by the last submission (Spearman rho = 0.56, p < 0.001), not
+  with the training steps (rho = 0.03) or the share of the budget used (rho = 0.04). It climbs up to about 1M
+  positions and then flattens. Within `base`, `clock` and `posts`, the positions explain much of the score (rho =
+  0.71 to 0.76). Within `events` they do not (rho = -0.03). The cause of the `events` result is open. Its agents
+  started from earlier weights (`--init`) more often (93% of sessions against 73% to 80%), and all conditions used
+  the same network size and similar bots.
+- The CPU steal over a session was 1.7% to 3.2% on average for each condition (`steal.csv`), and it does not go with
+  the score.
+
+**At 10 minutes** (`configs/sweeps/connectk_imitate_b600.yaml`, 60 sessions, `data/connectk/imitate_sweep/b600/`).
+
+| Condition | Held-out score | Share of the budget used | Positions generated (median) | Training steps by the last submission |
+|---|---|---|---|---|
+| `base` | 0.23 | 78% | 0.58M | 49k |
+| `clock` | 0.23 | 89% | 0.60M | 49k |
+| `posts` | 0.24 | 90% | 0.70M | 80k |
+| `events` | 0.22 | 91% | 0.58M | 59k |
+
+- The use of time is as at 20 minutes (`base` against the clocks, p = 0.0014; `posts` against `clock`, p = 0.84).
+- No pair of conditions differs in score (p of 0.38 or more). The positions explain the score (rho = 0.63), within
+  every condition too (0.42 to 0.82).
+- From 10 to 20 minutes, only `events` improved (0.22 to 0.30, p = 0.011). The others stayed at 0.22 to 0.24, and
+  the positions generated hardly grew. So the `events` lead at 20 minutes comes from what its agents did with the
+  second 10 minutes.
+- This sweep ran 30 sessions at once. The CPU steal was 7.9% on average (13 of 60 sessions above 15%). It goes a
+  little with fewer positions (rho = -0.24, p = 0.06), not with the score.
+
 ## Oracle and floor
 
 `scripts/connectk_oracle_search.sh` runs training with no agent, in Prime sandboxes, 10 minutes and 5 seeds for
