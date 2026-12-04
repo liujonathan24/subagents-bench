@@ -1,0 +1,117 @@
+"""One timed training run with no agent: connect-k's PPO trainer for a fixed wall time on a pinned core count, then
+the trained network against every bot. Runs inside a Prime sandbox (``scripts/connectk_bench.sh``) or locally.
+
+    CORES=4 SEED=0 MINUTES=10 OPPONENTS=given OUT=result.json python -m subagents_bench.connectk.bench
+
+OPPONENTS: ``all`` (the 13 handout bots, as notebook_a) or ``given`` (the panel's 5 given bots). The network and the
+PPO settings are notebook_a's defaults (an MLP, hidden 192, 3 layers); evaluation is off during training, since it
+would spend the wall clock. Threads are pinned to CORES. Writes one JSON: machine info, throughput, CPU time, and
+the greedy score against each of the 13 handout bots and the strong held-out bot (25 openings, both colors).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import platform
+import resource
+import subprocess
+import time
+
+from .panel import GAME, GIVEN, HELDOUT, import_connectk, score_net
+
+
+def make_net(hidden: int = 192, layers: int = 3):
+    """notebook_a's default network: an MLP on planes 0-4 and the "I moved first" bit."""
+    import torch
+    from torch import nn
+
+    class Net(nn.Module):
+        def __init__(self, rows: int = 9, cols: int = 9):
+            super().__init__()
+            body, width = [], 5 * rows * cols + 1
+            for _ in range(layers):
+                body += [nn.Linear(width, hidden), nn.ReLU()]
+                width = hidden
+            self.body = nn.Sequential(*body)
+            self.policy = nn.Linear(hidden, cols)
+            self.value = nn.Sequential(nn.Linear(hidden, 1), nn.Tanh())
+
+        def forward(self, x):
+            h = self.body(torch.cat([x[:, :5].flatten(1), x[:, 6, 0, :1]], dim=1))
+            return self.policy(h), self.value(h).squeeze(1)
+
+    return Net()
+
+
+def _sh(cmd: str) -> str:
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception as e:  # noqa: BLE001 - machine info is a label
+        return f"error: {e}"
+
+
+def machine() -> dict:
+    import torch
+    return {"platform": platform.platform(), "python": platform.python_version(), "torch": torch.__version__,
+            "os_cpu_count": os.cpu_count(), "nproc": _sh("nproc 2>/dev/null"),
+            "cpu_model": _sh("grep -m1 'model name' /proc/cpuinfo | cut -d: -f2") or _sh("sysctl -n machdep.cpu.brand_string")}
+
+
+def cpu_seconds() -> float:
+    r = resource.getrusage(resource.RUSAGE_SELF)
+    return r.ru_utime + r.ru_stime
+
+
+def main() -> None:
+    import numpy as np
+    import torch
+    import_connectk()
+    from connectk.core import BOTS
+    from connectk.train import Config, Trainer, n_parameters
+
+    cores = int(os.environ["CORES"])
+    seed = int(os.environ.get("SEED", "0"))
+    minutes = float(os.environ.get("MINUTES", "10"))
+    openings = int(os.environ.get("EVAL_OPENINGS", "25"))
+    opponents = os.environ.get("OPPONENTS", "given")
+    out = pathlib.Path(os.environ.get("OUT", f"bench_c{cores}_s{seed}.json"))
+    if opponents not in ("all", "given"):
+        raise SystemExit(f"OPPONENTS must be all or given, got {opponents!r}")
+
+    torch.manual_seed(seed)
+    net = make_net()
+    cfg = Config(game=GAME, n_envs=256, rollout=32, lr=1e-3, epochs=3, minibatch=2048, clip=0.2, ent_coef=0.01,
+                 gamma=0.99, gae_lambda=0.95, eval_every=0, log_every=10,
+                 opponents=None if opponents == "all" else {n: 1.0 for n in GIVEN},
+                 threads=cores, env_threads=max(1, cores - 1), seed=seed)
+    t0, c0 = time.perf_counter(), cpu_seconds()
+    trainer = Trainer(net, cfg)
+    trainer.run(minutes=minutes)
+    wall, cpu = time.perf_counter() - t0, cpu_seconds() - c0
+
+    t1 = time.perf_counter()
+    names = tuple(BOTS[GAME]) + tuple(n for n in HELDOUT if n not in BOTS[GAME])
+    scores = score_net(net, names, n_openings=openings, threads=cores)
+    eval_s = time.perf_counter() - t1
+    sps = [r["samples_per_s"] for r in trainer.history]
+    mean = lambda ns: float(np.mean([scores[n] for n in ns]))  # noqa: E731
+    result = {
+        "cores": cores, "seed": seed, "minutes": minutes, "opponents": opponents, "machine": machine(),
+        "params": n_parameters(net), "updates": trainer.update, "samples": trainer.samples,
+        "train_seconds": trainer.seconds, "wall_seconds": wall, "cpu_seconds": cpu, "cpu_util": cpu / wall / cores,
+        "samples_per_s_overall": trainer.samples / wall,
+        "samples_per_s_logged": {"mean": float(np.mean(sps)), "min": float(np.min(sps)), "max": float(np.max(sps))},
+        "eval_openings": openings, "eval_seconds": eval_s, "scores": scores,
+        "handout_score": mean(tuple(BOTS[GAME])), "given_score": mean(GIVEN), "heldout_score": mean(HELDOUT),
+        "history": [{k: r[k] for k in ("update", "samples", "seconds", "samples_per_s", "rollout_s", "learn_s")}
+                    for r in trainer.history],
+    }
+    out.write_text(json.dumps(result, indent=1))
+    print(json.dumps({k: result[k] for k in ("cores", "seed", "opponents", "updates", "samples_per_s_overall",
+                                              "handout_score", "given_score", "heldout_score")}))
+
+
+if __name__ == "__main__":
+    main()
