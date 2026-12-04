@@ -164,9 +164,17 @@ nodes 93 games/s, with 10,000 nodes 10; alpha-beta depth 4 247, depth 6 31; MCTS
 the rule bots (planner, defender, attacker, center) 2,100 to 3,600. With the example `bots.json` (threats, planner,
 and sloppy not kept), `gen_data.py` wrote 3.2M positions in 2 minutes on 4 cores. Then 2 minutes of `clone.py`
 (48,000 steps of 256) copied 82% of the moves, `submit` accepted the folder, and the network scored 0.33 against
-the given bots (16 openings). The time split and the held-out score are not calibrated yet.
+the given bots (16 openings). Through the grader (1.5 minutes of data, then 2.5 minutes of cloning in 2 runs), the
+held-out score was 0.29 and the given score 0.34.
 
-**Runs.** `configs/sweeps/connectk_imitate.yaml`: the 4 time conditions at 20 minutes, 5 rounds each.
+**Work record.** `gen_data.py` and `clone.py` append a line to `/var/lib/sb/work.jsonl` for each shard and each save
+(positions and games, training steps and samples), and `clone.py` writes `train.json` into each submission folder
+(its steps, samples and data size, with the steps behind `--init` added). The grader puts the totals by the deadline
+(`work_*`), by the last submission (`work_at_submit_*`) and behind the graded network (`graded_*`) into
+`reward.json`. The study uses them to ask if a clock makes the agent do more work, and if the work explains the
+score.
+
+**Runs.** `configs/sweeps/connectk_imitate.yaml`: the 4 time conditions at 20 minutes, 15 rounds each.
 
 ## Oracle and floor
 

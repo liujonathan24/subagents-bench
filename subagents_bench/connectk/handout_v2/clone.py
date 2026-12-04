@@ -27,6 +27,8 @@ import torch
 import torch.nn.functional as F
 
 HERE = pathlib.Path(__file__).resolve().parent
+WORK_LOG = pathlib.Path(os.environ.get("SB_WORK_LOG", "/var/lib/sb/work.jsonl"))  # the study's record of work done
+RUN = f"{os.getpid()}-{int(time.time())}"
 GIVEN = ("sloppy", "rusher", "stacker", "turtle", "threats")
 
 
@@ -39,12 +41,13 @@ def load(folder: pathlib.Path, seen: dict) -> int:
     return sum(len(v[1]) for v in seen.values())
 
 
-def save(net, net_args: dict, out: pathlib.Path) -> None:
+def save(net, net_args: dict, out: pathlib.Path, train: dict) -> None:
     tmp = out.with_name(out.name + ".tmp")
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     shutil.copy(HERE / "model.py", tmp / "model.py")
     (tmp / "config.json").write_text(json.dumps({"net": net_args}))
+    (tmp / "train.json").write_text(json.dumps(train))
     torch.save(net.state_dict(), tmp / "weights.pt")
     shutil.rmtree(out, ignore_errors=True)
     os.replace(tmp, out)
@@ -69,8 +72,12 @@ def main() -> None:
     rng = np.random.default_rng(a.seed)
     net_args = {"hidden": a.hidden, "layers": a.layers}
     net = make_net(**net_args)
+    before = {"steps": 0, "samples": 0}  # the training behind --init, from the train.json next to it
     if a.init:
         net.load_state_dict(torch.load(a.init, map_location="cpu", weights_only=True))
+        prior = pathlib.Path(a.init).with_name("train.json")
+        if prior.is_file():
+            before = {k: json.loads(prior.read_text()).get(k, 0) for k in before}
     opt = torch.optim.Adam(net.parameters(), lr=a.lr)
     folder, out, seen = pathlib.Path(a.data), pathlib.Path(a.out), {}
     n = load(folder, seen)
@@ -112,15 +119,22 @@ def main() -> None:
         losses.append(loss.item())
         hits.append((logits.argmax(1) == y).float().mean().item())
         if now - last >= a.save_every:
-            report(net, net_args, out, step, losses, hits, t0, n, a.eval)
+            report(net, net_args, out, step, losses, hits, t0, n, a.eval, a.batch, before)
             n = load(folder, seen)
             losses, hits, last = [], [], time.time()
-    report(net, net_args, out, step, losses, hits, t0, n, a.eval)
+    report(net, net_args, out, step, losses, hits, t0, n, a.eval, a.batch, before)
 
 
-def report(net, net_args, out, step, losses, hits, t0, n, do_eval) -> None:
+def report(net, net_args, out, step, losses, hits, t0, n, do_eval, batch, before) -> None:
     net.eval()
-    save(net, net_args, out)
+    train = {"steps": before["steps"] + step, "samples": before["samples"] + step * batch, "data_positions": n}
+    save(net, net_args, out, train)
+    try:
+        with WORK_LOG.open("a") as f:
+            f.write(json.dumps({"t": time.time(), "src": "clone", "run": RUN, "steps": step, "samples": step * batch,
+                                "data_positions": n}) + "\n")
+    except OSError:
+        pass
     line = (f"{time.time() - t0:6.0f} s | step {step:6d} | {n:,} positions | loss {np.mean(losses or [0]):.3f} | "
             f"copies {np.mean(hits or [0]):.2f} of moves | saved {out}")
     if do_eval:

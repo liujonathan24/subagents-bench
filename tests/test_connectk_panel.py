@@ -59,3 +59,30 @@ def test_imitation_task_ships_the_fixed_network(tmp_path):
     assert (task / "tests" / "model.py").read_text() == (HERE / "handout_v2" / "model.py").read_text()
     assert "imitation" in (task / "instruction.md").read_text().splitlines()[0]
     assert not (write_task(tmp_path, "img") / "tests" / "model.py").exists()
+
+
+def test_grader_work_stats_count_by_deadline_and_submission(tmp_path, monkeypatch):
+    import importlib.util
+    import json
+    from pathlib import Path
+    monkeypatch.setenv("SB_DIR", str(tmp_path))
+    spec = importlib.util.spec_from_file_location(
+        "_grade", Path(__file__).parents[1] / "subagents_bench" / "connectk" / "grader" / "grade.py")
+    grade = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(grade)
+    rows = [{"t": 10, "src": "gen_data", "positions": 100, "games": 5},
+            {"t": 20, "src": "clone", "run": "a", "steps": 50, "samples": 12800},
+            {"t": 30, "src": "clone", "run": "a", "steps": 90, "samples": 23040},
+            {"t": 35, "src": "gen_data", "positions": 40, "games": 2},
+            {"t": 40, "src": "clone", "run": "b", "steps": 10, "samples": 2560},
+            {"t": 99, "src": "gen_data", "positions": 1000, "games": 50}]  # after the deadline
+    (tmp_path / "work.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "train.json").write_text(json.dumps({"steps": 90, "samples": 23040, "data_positions": 100}))
+    w = grade.work_stats(deadline=50, t_last=32, graded=sub)
+    assert (w["work_data_positions"], w["work_data_games"], w["work_train_steps"]) == (140, 7, 100)
+    assert (w["work_at_submit_data_positions"], w["work_at_submit_train_steps"]) == (100, 90)
+    assert (w["graded_steps"], w["graded_data_positions"]) == (90, 100)
+    (tmp_path / "work.jsonl").unlink()
+    assert grade.work_stats(50, 32, sub) == {}

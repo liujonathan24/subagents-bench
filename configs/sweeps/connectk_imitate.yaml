@@ -1,11 +1,12 @@
 # The imitation task of the Connect 5 time study (docs/CONNECTK.md, *The imitation task*): step 1, the agent makes
 # bots and generates winners-only data (gen_data.py); step 2, imitation learning (clone.py). The grader loads the
-# submitted weights into its own model.py. The 4 time conditions of the PPO task, at 20 minutes, 5 rounds each.
+# submitted weights into its own model.py. The 4 time conditions of the PPO task, at 20 minutes, 15 rounds each.
 #   python -m subagents_bench.connectk.task tasks/connectk_imitate --image prime/jonathanliu/connectk-train:v2 --imitation
 #   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_imitate.yaml --jobs-at-once 15
 extends: configs/sweeps/connectk_time.yaml
 inherit_conditions: false
 name: connectk_imitate
+rounds: 15
 dataset_path: tasks/connectk_imitate
 tasks: [connectk-imitate]
 overrides:

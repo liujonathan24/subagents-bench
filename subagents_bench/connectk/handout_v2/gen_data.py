@@ -27,6 +27,16 @@ import time
 import numpy as np
 
 GAME = "connect5"
+WORK_LOG = pathlib.Path(os.environ.get("SB_WORK_LOG", "/var/lib/sb/work.jsonl"))  # the study's record of work done
+
+
+def log_work(**row) -> None:
+    """One line of the work record (positions written, training steps); skipped where the folder is not there."""
+    try:
+        with WORK_LOG.open("a") as f:
+            f.write(json.dumps({"t": time.time(), **row}) + "\n")
+    except OSError:
+        pass
 
 
 def play_games(args: tuple) -> None:
@@ -37,17 +47,18 @@ def play_games(args: tuple) -> None:
     bots = {n: Bot(n, GAME, seed=seed * 1000 + wid * 97 + i, **{k: v for k, v in s.items() if k != "keep"})
             for i, (n, s) in enumerate(bots_spec.items())}
     keep = {n: s.get("keep", True) for n, s in bots_spec.items()}
-    xs, ys, zs, games, k, last = [], [], [], 0, 0, time.time()
+    xs, ys, zs, games, k, last, logged = [], [], [], 0, 0, time.time(), 0
 
     def flush() -> None:
-        nonlocal xs, ys, zs, k
+        nonlocal xs, ys, zs, k, logged
         if not ys:
             return
         x = np.packbits(np.concatenate(xs).reshape(len(ys), -1), axis=1)
         tmp = out / f".w{seed}_{wid}_{k}.npz"
         np.savez(tmp, x=x, y=np.array(ys, np.int8), z=np.array(zs, np.int8))
         os.replace(tmp, out / f"shard_s{seed}_w{wid}_{k:04d}.npz")
-        xs, ys, zs, k = [], [], [], k + 1
+        log_work(src="gen_data", positions=len(ys), games=games - logged, seed=seed, worker=wid)
+        xs, ys, zs, k, logged = [], [], [], k + 1, games
 
     while time.time() < deadline and games < max_games:
         b = Board(GAME)

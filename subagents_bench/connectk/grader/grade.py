@@ -105,6 +105,43 @@ def cpu_stats(t0: float | None, deadline: float | None, t_last: float | None) ->
     return out
 
 
+def work_stats(deadline: float | None, t_last: float | None, graded: pathlib.Path | None) -> dict:
+    """The imitation task's work record (SB/work.jsonl, written by gen_data.py and clone.py): positions and games
+    generated and training steps by the deadline and by the last submission, and the training behind the graded
+    network (its train.json). Empty for a task without the record."""
+    rows = []
+    for line in (SB / "work.jsonl").read_text().splitlines() if (SB / "work.jsonl").is_file() else []:
+        try:
+            r = json.loads(line)
+            if deadline is None or float(r["t"]) <= deadline:
+                rows.append(r)
+        except (ValueError, KeyError, TypeError):
+            continue
+    if not rows:
+        return {}
+
+    def totals(rs: list) -> dict:
+        data = [r for r in rs if r.get("src") == "gen_data"]
+        runs: dict = {}  # clone.py logs its run's totals so far: the last line of each run counts
+        for r in rs:
+            if r.get("src") == "clone":
+                runs[r.get("run")] = r
+        return {"data_positions": sum(int(r.get("positions", 0)) for r in data),
+                "data_games": sum(int(r.get("games", 0)) for r in data),
+                "train_steps": sum(int(r.get("steps", 0)) for r in runs.values()),
+                "train_samples": sum(int(r.get("samples", 0)) for r in runs.values())}
+
+    out = {f"work_{k}": v for k, v in totals(rows).items()}
+    if t_last is not None:
+        out.update({f"work_at_submit_{k}": v for k, v in totals([r for r in rows if r["t"] <= t_last]).items()})
+    try:
+        train = json.loads((graded / "train.json").read_text()) if graded is not None else {}
+        out.update({f"graded_{k}": train[k] for k in ("steps", "samples", "data_positions") if k in train})
+    except (OSError, ValueError):
+        pass
+    return out
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     t0, deadline = read_float(SB / "t0"), read_float(SB / "deadline")
@@ -140,6 +177,7 @@ def main() -> None:
             details["error"] = f"{type(e).__name__}: {e}"[:2000]
             reward["submitted"] = 0
     reward.update(cpu_stats(t0, deadline, last["t_submit"] if last else None))
+    reward.update(work_stats(deadline, last["t_submit"] if last else None, last["dir"] if last else None))
     (OUT / "details.json").write_text(json.dumps(details, indent=1))
     (OUT / "reward.json").write_text(json.dumps(reward))
     print(json.dumps(reward))
