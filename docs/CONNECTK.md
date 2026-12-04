@@ -209,6 +209,37 @@ score.
 
 **Runs.** `configs/sweeps/connectk_imitate.yaml`: the 4 time conditions at 20 minutes, 15 rounds each.
 
+`graded_*` turned out to be a poor count. Some agents copy weights between folders or write their own `train.json`,
+so a graded network can show 0 steps. The analysis uses `work_at_submit_*`.
+
+### Results of the imitation task (`data/connectk/imitate_sweep/v2_sessions.csv`)
+
+60 sessions (4 conditions × 15, 20 minutes), all graded, all a network. The p values are two-sided Mann-Whitney
+tests. `scripts/connectk_analysis/v2_analysis.py jobs/connectk_imitate OUT` prints the tables and tests and
+writes `v2_sessions.csv`. `v2_figs.py OUT` draws the score and work figures.
+
+| Condition | Held-out score | Share of the budget used | Last submission | Positions generated (median) | Training steps by the last submission |
+|---|---|---|---|---|---|
+| `base` | 0.22 | 74% | 14.3 min | 0.58M | 141k |
+| `clock` | 0.23 | 88% | 17.3 min | 0.53M | 117k |
+| `posts` | 0.22 | 90% | 17.8 min | 0.51M | 181k |
+| `events` | 0.30 | 90% | 17.8 min | 0.52M | 141k |
+
+- Every clock makes the agent use more of the budget (`base` against the 3 clocks, p = 0.006). `posts` and `clock`
+  use the same share (p = 1.0). In the PPO task, `clock` used only 59% to 71%.
+- The extra time did not become more work. The positions generated do not differ (`base` against the clocks,
+  p = 0.72; `posts` against `clock`, p = 0.87).
+- Only `events` raised the score (against `clock` p = 0.023, against `posts` p = 0.031, against `base` p = 0.078).
+  `base`, `clock` and `posts` do not differ (p of 0.8 or more).
+- Over all sessions, the score goes with the positions by the last submission (Spearman rho = 0.56, p < 0.001), not
+  with the training steps (rho = 0.03) or the share of the budget used (rho = 0.04). It climbs up to about 1M
+  positions and then flattens. Within `base`, `clock` and `posts`, the positions explain much of the score (rho =
+  0.71 to 0.76). Within `events` they do not (rho = -0.03). The cause of the `events` result is open. Its agents
+  started from earlier weights (`--init`) more often (93% of sessions against 73% to 80%), and all conditions used
+  the same network size and similar bots.
+- The CPU steal over a session was 1.7% to 3.2% on average for each condition (`steal.csv`), and it does not go with
+  the score.
+
 ## Oracle and floor
 
 `scripts/connectk_oracle_search.sh` runs training with no agent, in Prime sandboxes, 10 minutes and 5 seeds for
