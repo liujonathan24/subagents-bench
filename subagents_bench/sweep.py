@@ -49,7 +49,9 @@ AGENT = "subagents_bench.harness.harbor_agent:OrchestratorAgent"
 SPEC_KEYS = {"extends", "name", "base", "dataset", "dataset_path", "platform", "tasks", "rounds", "order_seed",
              "harbor", "overrides", "conditions", "jobs_dir"}
 HARBOR_KEYS = {"n_concurrent", "agent_timeout_multiplier", "extra_args", "environment"}
-ENVIRONMENTS = ("docker", "modal")  # where harbor runs the task containers (`harbor.environment`)
+# where harbor runs the tasks (`harbor.environment`): the local Docker, Modal sandboxes, or none: gaia2 runs each
+# scenario's world in harbor's process (subagents_bench.harness.gaia2: no container, our verifier)
+ENVIRONMENTS = ("docker", "modal", "gaia2")
 FROM_RE = re.compile(r"^FROM (?!--platform)", re.M)  # a Dockerfile FROM without a platform (instructions in upper case)
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")  # job names are <sweep>__r<k>__<condition>
 LOCK_FILE = ".sweep.lock"  # in the jobs dir: one sweep (or preflight's oracle job) writes there at a time
@@ -186,6 +188,12 @@ def load_spec(path: str | os.PathLike, model: str | os.PathLike | None = None) -
             spec.writer = own.orchestrator
     if interactive(spec) and not dataset_path:
         raise ConfigError(f"{path}: interactive conditions take their hints from SWE-sweep task dirs: set dataset_path")
+    worlds = {c: (cfg.interactive.world if cfg.interactive else None) for c, cfg in spec.configs.items()}
+    if spec.environment == "gaia2" and any(w != "gaia2" for w in worlds.values()):
+        raise ConfigError(f"{path}: harbor.environment gaia2 runs Gaia2 sessions: every condition needs "
+                          f"interactive.world: gaia2 (not: {', '.join(c for c, w in worlds.items() if w != 'gaia2')})")
+    if spec.environment != "gaia2" and any(w == "gaia2" for w in worlds.values()):
+        raise ConfigError(f"{path}: interactive.world gaia2 runs without a container: set harbor.environment: gaia2")
     return spec
 
 
@@ -222,10 +230,13 @@ def check_interactive(spec: Spec) -> list[str]:
     for t in spec.tasks:
         task = spec.dataset_path / t
         try:
-            load_subtasks(task)
-            for c, cfg in conds.items():
-                if cfg.interactive.hint_detail in GENERATED or cfg.interactive.replies:
-                    schedule(cfg.interactive, task, t, hints_dir(spec))
+            if spec.environment == "gaia2":
+                _check_gaia2_task(task)
+            else:
+                load_subtasks(task)
+                for c, cfg in conds.items():
+                    if cfg.interactive.hint_detail in GENERATED or cfg.interactive.replies:
+                        schedule(cfg.interactive, task, t, hints_dir(spec))
         except HintError as e:
             problems.append(f"{t}: {e}")
             continue
@@ -237,6 +248,15 @@ def check_interactive(spec: Spec) -> list[str]:
             problems.append(f"{t}: harbor's agent timeout {timeout:.0f}s ({spec.timeout_multiplier} x the task's) "
                             f"would cancel a {longest:.0f}s session: raise harbor.agent_timeout_multiplier")
     return problems
+
+
+def _check_gaia2_task(task: Path) -> None:
+    """A Gaia2 task dir reads back (its scenario's checksum)."""
+    from .gaia2.tasks import load_scenario_json
+    try:
+        load_scenario_json(task)
+    except (OSError, ValueError) as e:
+        raise HintError(str(e)) from None
 
 
 def questions_needed(spec: Spec) -> int:
@@ -254,6 +274,9 @@ def make_questions(spec: Spec, per_task: int | None = None, force: bool = False)
     """Write questions about each task's source (``questions_per_interval``) with the orchestrator's
     model of the first interactive condition, from a clone of the task's repository at its ref in
     ``<jobs_dir>/src``. Existing questions are kept unless ``force``. 0 if every task has enough."""
+    if spec.environment == "gaia2":
+        say(f"sweep {spec.name!r}: a Gaia2 session sends only its scenario's own messages: nothing to generate")
+        return 0
     need = per_task or questions_needed(spec)
     if not need:
         say(f"sweep {spec.name!r} asks no questions (interactive.questions_per_interval): nothing to generate")
@@ -432,8 +455,14 @@ def harbor_cmd(spec: Spec, job: str, agent: str = AGENT) -> list[str]:
     cmd = [harbor_bin() or "harbor", "run", *source]
     for t in spec.tasks:
         cmd += ["-i", t]
-    cmd += ["-a", agent, "-e", spec.environment, "-n", str(spec.n_concurrent), "-k", "1",
+    env = spec.environment
+    if env == "gaia2":  # no container: our empty environment and verifier, and our oracle
+        from .harness.gaia2 import ENVIRONMENT, ORACLE_AGENT, VERIFIER
+        env, agent = ENVIRONMENT, ORACLE_AGENT if agent == "oracle" else agent
+    cmd += ["-a", agent, "-e", env, "-n", str(spec.n_concurrent), "-k", "1",
             "-o", _rel(spec.jobs_dir, spec.root), "--job-name", job]
+    if spec.environment == "gaia2":
+        cmd += ["--verifier", VERIFIER]
     if agent == AGENT:
         cmd += ["--agent-timeout-multiplier", str(spec.timeout_multiplier)]
     return cmd + spec.extra_args + ["-y", "-q"]
@@ -455,6 +484,9 @@ def _tree_hash(d: Path) -> str:
 def n_subtasks(task: Path) -> int | None:
     """A SWE-sweep task's bugs: the subtasks of ``tests/swesweep_eval.json``, all of which its
     grader grades (it reports none when the agent's patch breaks the build); else None."""
+    from .gaia2.tasks import is_gaia2_task
+    if is_gaia2_task(task):  # a Gaia2 scenario is one task, judged as a whole
+        return 1
     subtasks = _json(task / "tests" / "swesweep_eval.json").get("subtasks")
     return len(subtasks) if isinstance(subtasks, list) else None
 
@@ -879,6 +911,80 @@ def modal_ready() -> tuple[bool, str]:
     return False, "no Modal token: run `modal token new` (or set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET)"
 
 
+def gaia2_ready(spec: Spec) -> tuple[bool, str]:
+    """ARE imports (the `gaia2` extra) and the Files app's data is local (``scripts/get_gaia2.sh``; else ARE fetches
+    it from Hugging Face in every session, whose anonymous quota of 500 calls per 5 minutes runs out)."""
+    try:
+        import are.simulation  # noqa: F401
+    except ImportError:
+        return False, "ARE is missing: uv sync --extra gaia2 (Python >= 3.12)"
+    from .gaia2.tasks import local_filesystem
+    root = task_root(spec)
+    fs = os.environ.get("DEMO_FS_PATH") or (local_filesystem(root / spec.tasks[0]) if root and spec.tasks else None)
+    if not fs:
+        return False, "no local copy of the Files app's data: scripts/get_gaia2.sh (or set DEMO_FS_PATH)"
+    return True, f"ARE imports; Files data at {fs}"
+
+
+def gaia2_judge(spec: Spec, force: bool = False) -> int:
+    """Judge every finished Gaia2 trial of the sweep again with Gaia2's official judge (its LLM checks on; the
+    writer model at temperature 0; :func:`subagents_bench.gaia2.judge.judge_events`) from its ``gaia2_events.json``.
+    The session's own verdict (the hard checks) is kept as ``gaia2_verdict_hard.json``; the new one becomes
+    ``gaia2_verdict.json`` and the trial's rewards (``result.json``, ``verifier/eval.json``), with the hard reward as
+    ``reward_hard``. A trial already judged by this model is skipped unless ``force``; one whose judging fails keeps
+    what it had. 0 when every trial judged now got a verdict, 3 on a billing error (stops at once), else 1."""
+    from .gaia2.judge import (EVENTS_FILE, HARD_VERDICT_FILE, VERDICT_FILE, eval_json, judge_events,
+                              llm_judge_config, rewards as gaia2_rewards)
+    from .gaia2.tasks import load_scenario_json, use_local_filesystem
+    from .harness.harbor_agent import task_path
+    judge = dataclasses.replace(writer_model(spec), temperature=0.0)
+    client, failed, n = ChatClient(judge), 0, 0
+    try:
+        for agent in sorted(spec.jobs_dir.glob(f"*/*/agent/{EVENTS_FILE}")):
+            trial = agent.parent.parent
+            if trial.parent.name.startswith(("_", ".")) or not (trial / "result.json").is_file():
+                continue
+            name, now = _rel(trial, spec.root), _json(agent.parent / VERDICT_FILE)
+            if now.get("judge") == "llm" and now.get("judge_model") == judge.model and not force:
+                continue
+            try:
+                task = task_path(trial, spec.root)  # relative to harbor's cwd, the spec's root
+                if task is None:
+                    raise ValueError("config.json names no task path")
+                use_local_filesystem(task)
+                v = judge_events(load_scenario_json(task), json.loads(agent.read_text()), llm_judge_config(client),
+                                 "llm", judge.model, raise_errors=(BillingError,))
+            except BillingError as e:  # every later call would fail the same way
+                say(f"  [FAIL] {name}: {type(e).__name__}: {str(e)[:300]}")
+                return 3
+            except Exception as e:  # one trial's failure does not lose the others'
+                say(f"  [FAIL] {name}: {type(e).__name__}: {str(e)[:300]}")
+                failed += 1
+                continue
+            if v.get("success") is None:
+                say(f"  [FAIL] {name}: the judge gave no verdict: {v.get('error')}")
+                failed += 1
+                continue
+            hard_path = agent.parent / HARD_VERDICT_FILE
+            hard = _json(hard_path) or (now if now.get("judge") == "hard" else {})
+            if not hard_path.is_file() and hard:
+                hard_path.write_text(json.dumps(hard, indent=2) + "\n")
+            v.update(scenario_id=hard.get("scenario_id") or now.get("scenario_id"), judge_temperature=judge.temperature)
+            (agent.parent / VERDICT_FILE).write_text(json.dumps(v, indent=2) + "\n")
+            res = _json(trial / "result.json")
+            if res.get("verifier_result") is not None:
+                res["verifier_result"]["rewards"] = {**gaia2_rewards(v), "reward_hard": gaia2_rewards(hard or None)["reward"]}
+                (trial / "result.json").write_text(json.dumps(res, indent=4) + "\n")
+            (trial / "verifier").mkdir(exist_ok=True)
+            (trial / "verifier" / "eval.json").write_text(json.dumps(eval_json(v.get("scenario_id"), v), indent=2) + "\n")
+            n += 1
+            say(f"  [OK] {name}: {'success' if v['success'] else 'failure'} (hard: {hard.get('success')})")
+    finally:
+        client.close()
+    say(f"judged {n} trial(s) with {judge.model}" + (f"; {failed} failed" if failed else ""))
+    return 1 if failed else 0
+
+
 def preflight(spec: Spec, oracle: bool = False) -> int:
     """Docker, harbor, each provider's API key, one request per model and (``oracle``) harbor's oracle agent
     on every task, reusing an earlier oracle job that solved them all. 0 if all passed, else 1.
@@ -910,6 +1016,9 @@ def _preflight(spec: Spec, oracle: bool) -> int:
     elif spec.environment == "modal":
         ok, why = modal_ready()
         check("modal", ok, why)
+    elif spec.environment == "gaia2":
+        ok, why = gaia2_ready(spec)
+        check("gaia2", ok, why)
     harbor = harbor_bin()
     check("harbor", harbor is not None, f"{harbor} {_output([harbor, '--version'])}" if harbor
           else "not found: run scripts/setup.sh")

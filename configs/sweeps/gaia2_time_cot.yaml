@@ -1,0 +1,24 @@
+# The proposed experiment: the event clock in the reasoning on Gaia2 (docs/DESIGN.md, *Clock in the reasoning*,
+# *Event clock*). gaia2_time's sessions (the task alone, 7 minutes, one agent with every app tool) with the time of
+# each event written into the agent's reasoning, as in swe_interactive_cot_events:
+#   single_baseline                   the same-batch control: no clock, the chat endpoint
+#   single_baseline_cot_event_utc     a line per event (each of the agent's tool calls starting and ending, each
+#                                     message or notification from the apps it received) at the start of each call's
+#                                     reasoning, its time on the apps' clock ("[07:03:12 UTC] wait ended": the session
+#                                     starts at 07:00:00 UTC on 2024-10-15, the time the apps and their messages show)
+#   single_baseline_cot_event_blank   the same raw decoding with nothing written: the control for the lines
+# The contrasts: utc against blank, the clock's lines; blank against single_baseline, the raw endpoint itself.
+# 3 jobs of 156 sessions. Needs a Prime model with a chat_format:
+#   scripts/run_experiment.sh configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+#   scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
+# Drop conditions in a spec that extends this one (`<condition>: null`) to run fewer.
+extends: configs/sweeps/gaia2_time.yaml
+inherit_conditions: false
+name: gaia2_time_cot
+
+conditions:
+  single_baseline: {}
+  single_baseline_cot_event_utc:
+    interactive: {cot_clock: utc, cot_clock_mode: events}
+  single_baseline_cot_event_blank:
+    interactive: {cot_clock: blank, cot_clock_mode: events}
