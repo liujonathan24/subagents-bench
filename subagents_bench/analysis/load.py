@@ -41,7 +41,7 @@ def _json(path: Path) -> Any:
 
 
 def _jsonl(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.is_file() else []
+    return [json.loads(line) for line in path.read_text().split("\n") if line.strip()] if path.is_file() else []
 
 
 def load_trial(trial_dir: Path) -> Trial:

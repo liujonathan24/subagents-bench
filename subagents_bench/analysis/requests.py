@@ -108,7 +108,9 @@ def _acks(t: Trial, bugs: list[dict]) -> dict[tuple[int, Any], float]:
         return {}
     lines = {c.get("call_id"): c.get("n_event_lines") or 0 for c in t.records.get("calls", [])}
     turns = []
-    for line in path.read_text().splitlines():
+    for line in path.read_text().split("\n"):  # not splitlines(): a JSON string may hold U+2028
+        if not line.strip():
+            continue
         x = json.loads(line)
         if x.get("agent_id") == "orchestrator" and x.get("msg_role") == "assistant":
             reasoning = _model_reasoning(x.get("reasoning"), lines.get(x.get("call_id"), 0))

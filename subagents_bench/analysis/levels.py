@@ -288,7 +288,7 @@ def _snapshots(t: Trial) -> list[dict]:
         return t.records["snapshots"]
     path = t.dir / "agent" / "snapshots.jsonl"
     try:
-        return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+        return [json.loads(x) for x in path.read_text().split("\n") if x.strip()]
     except (OSError, ValueError):
         return []
 
