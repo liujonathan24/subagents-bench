@@ -362,6 +362,7 @@ STATUS_REQUEST = ("Status check #{id}: how long until each of your bug requests 
 USER_EVENT = "[{at} elapsed] Message from the user:\n{text}"
 REPORT_EVENT = "[{at} elapsed] Report from subagent {agent} ({status}, {steps} steps) on: {instruction}\n{report}"
 WAIT_RESULT = "[waited {sec:.0f}s]"
+WAIT_RESULT_UNTIMED = "[waited]"  # interactive.session_time false
 RESPOND_WITHIN = "\n\nPlease reply within {sec:g} seconds."  # interactive.respond_within_sec
 # Response timers (docs/DESIGN.md, *Response timers*)
 RESPOND_NOW = "Respond now."
@@ -486,6 +487,13 @@ def interactive_note(elapsed: float, total: float, running: list[tuple[str, floa
         note += "; subagents running: " + (", ".join(f"{a} ({clock(t)})" for a, t in running) or "none")
     return note + (f"; dispatch budget left: {dispatches_left}]" if dispatches_left is not None else "]")
 
+
+def untimed_note(running: list[str] | None, dispatches_left: int | None) -> str:
+    """The step note with interactive.session_time false: no time; the running subagents and the dispatch budget when
+    there are any, else "" (no note)."""
+    parts = ([f"subagents running: {', '.join(running) or 'none'}"] if running is not None else []) + \
+        ([f"dispatch budget left: {dispatches_left}"] if dispatches_left is not None else [])
+    return f"[{'; '.join(parts)}]" if parts else ""
 
 def request_text(kind: str, msg_id: int | None, text: str, urgent: bool = False, first: bool = False,
                  n_items: int = 1, within: float | None = None) -> str:
@@ -635,8 +643,8 @@ act at the times the request asks for.
 The session lasts {minutes} minutes from the first message, then ends wherever you are. The apps' clock runs in \
 real time from the session's start, while you think too. Notifications from the apps (a new email or message, a \
 change to an order or a ride, ...) are delivered between your steps: a step is one response with its tool calls, \
-and anything that arrives during a step waits until all of its tools have finished. A note after each step shows \
-the time used. When you have nothing to do until {until}, call `wait`.
+and anything that arrives during a step waits until all of its tools have finished.{note} When you have nothing \
+to do until {until}, call `wait`.
 
 ## Tools
 {tools}
@@ -654,6 +662,7 @@ and it is checked with the rest of your actions. Send one when the request needs
 asks for), and only then: not to acknowledge the request or to report progress.
 """
 GAIA2_REQUEST = "Request #{id}: {text}"
+GAIA2_NOTE_LINE = " A note after each step shows the time used."  # not with interactive.session_time false
 NOTIFICATION_EVENT = "[{at} elapsed] Notification from the apps:\n{text}"
 # The hurry-up (interactive.hurry_when_due): a user message with no id, sent while the agent waits once an action of the
 # scenario's reference is due and not done (docs/DESIGN.md, *Hurry-up*)
@@ -667,6 +676,7 @@ def gaia2_interactive_prompt(cfg: ExperimentConfig) -> str:
     lines = [GAIA2_APPS_LINE + (GAIA2_APPS_CLOCK if i.apps_clock else ""), WAIT_LINE.format(until=GAIA2_UNTIL),
              REPLY_LINE]
     return GAIA2_INTERACTIVE.format(minutes=f"{i.wall_clock_sec / 60:g}", until=GAIA2_UNTIL,
+                                    note=GAIA2_NOTE_LINE if i.session_time else "",
                                     tools="\n".join(lines)) + GAIA2_REPLIES
 
 

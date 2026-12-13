@@ -41,6 +41,11 @@ FINISH_SPEC = ToolSpec(
 MIN_REPORT_CHARS = 2000  # per report in a spawn result
 
 
+def _with_note(text: str, note: str) -> str:
+    """``text`` followed by the step note, or as it is when there is none (interactive.session_time false)."""
+    return f"{text}\n\n{note}" if note else text
+
+
 class Orchestrator:
     def __init__(self, config: ExperimentConfig, env: Any, rec: EpisodeRecorder, workdir: str,
                  client_factory: Callable[[Any], Any] = ChatClient):
@@ -166,7 +171,7 @@ class Orchestrator:
             if not r.tool_calls:
                 if not cut_off:
                     return "no_tool_call"
-                self._add(Message("user", f"{LENGTH_CUTOFF_NOTE}\n\n{self._note(step)}"))
+                self._add(Message("user", _with_note(LENGTH_CUTOFF_NOTE, self._note(step))))
                 return None
             results: list[ToolResult] = []
             for tc in r.tool_calls:
@@ -180,7 +185,7 @@ class Orchestrator:
                 if self.rec.stop_event.is_set():
                     raise AgentStopped("episode stopped")
             last = results[-1]
-            results[-1] = ToolResult(last.call_id, f"{last.content}\n\n{self._note(step)}", last.is_error)
+            results[-1] = ToolResult(last.call_id, _with_note(last.content, self._note(step)), last.is_error)
             self._add(Message("tool", tool_results=results))
             return "finished" if finished else None
         finally:

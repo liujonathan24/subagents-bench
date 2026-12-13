@@ -207,6 +207,12 @@ class InteractiveConfig:
     # the apps. The time stays where the harness writes it (each step's note, each notification's stamp) and in the
     # task's preamble (when the apps' clock started). No reference action of the time split calls it.
     apps_clock: bool = True
+    # session_time (docs/DESIGN.md, *Gaia2*): false leaves the session's time out of everything the harness writes for
+    # the agent: each step's note ("[3:14 of 7:00 elapsed]", then no note at all for one agent alone), the "[m:ss
+    # elapsed]" before each message, notification and report, the seconds of a wait ("[waited]") and the prompt's
+    # sentence about the note. The prompt still gives the session's length; what the apps' data say is the world's.
+    # It adds no time back, so no clock, time interrupt or response timer goes with it.
+    session_time: bool = True
 
 
 @dataclass
@@ -446,6 +452,15 @@ def _check_world(i: InteractiveConfig) -> None:
         raise ConfigError(f"interactive.apps_clock: expected true or false, got {i.apps_clock!r}")
     if not i.apps_clock and i.world != "gaia2":
         raise ConfigError("interactive.apps_clock false leaves out a Gaia2 app's tool: it needs world: gaia2")
+    if not isinstance(i.session_time, bool):
+        raise ConfigError(f"interactive.session_time: expected true or false, got {i.session_time!r}")
+    if not i.session_time:
+        adds = [k for k, on in (("cot_clock", i.cot_clock is not None), ("tool_clock", i.tool_clock),
+                                ("time_interrupt_every_sec", i.time_interrupt_every_sec is not None),
+                                ("respond_within_sec", i.respond_within_sec is not None), ("self_timer", i.self_timer)) if on]
+        if adds:
+            raise ConfigError(f"interactive.session_time false leaves the session's time out, which {', '.join(adds)} "
+                              "would add back: turn them off")
     if i.world != "gaia2":
         return
     if not i.replies:

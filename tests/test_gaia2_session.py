@@ -28,7 +28,7 @@ from subagents_bench.gaia2.world import Note
 from subagents_bench.harness.gaia2 import session_hints
 from subagents_bench.interactive import GAIA2_REPLY_SPEC, GAIA2_WAIT_SPEC, InteractiveOrchestrator
 from subagents_bench.llm import ToolSpec
-from subagents_bench.prompts import (GAIA2_APPS_CLOCK, HURRY_UP, cot_events_note, cot_stamp, gaia2_interactive_prompt,
+from subagents_bench.prompts import (GAIA2_APPS_CLOCK, GAIA2_NOTE_LINE, HURRY_UP, cot_events_note, cot_stamp, gaia2_interactive_prompt,
                                      gaia2_request_text, time_channel_note)
 from subagents_bench.records import EpisodeRecorder
 from subagents_bench.tools import ToolOutput
@@ -389,6 +389,60 @@ def test_apps_clock_config():
         make_config(interactive={"apps_clock": False})
     assert gaia2_config().interactive.apps_clock is True
 
+
+
+# -- without the session's time (interactive.session_time false) ----------------------------------------
+
+
+def test_no_session_time_leaves_every_time_out(tmp_path):
+    """session_time false (with apps_clock false): the prompt loses only the step note's sentence; no tool result
+    carries a step note, a wait reports no seconds, and a notification arrives without its "[m:ss elapsed]"; the
+    apps' calls are the same as with the time."""
+    import re
+    base, cfg = gaia2_config(apps_clock=False), gaia2_config(apps_clock=False, session_time=False)
+    assert GAIA2_NOTE_LINE in gaia2_interactive_prompt(base)
+    assert gaia2_interactive_prompt(cfg) == gaia2_interactive_prompt(base).replace(GAIA2_NOTE_LINE, "")
+    for c in (base, cfg):  # the length of the session is still stated
+        assert "The session lasts 0.05 minutes" in gaia2_interactive_prompt(c)
+
+    def orch(system, messages, tools):
+        n = sum(1 for m in messages if m.role == "assistant")
+        if n == 0:
+            return Reply(tool_calls=[tc("Calendar__get_events")])
+        return Reply(tool_calls=[tc("wait", timeout_sec=1)])
+    runs = {}
+    for name, c in (("timed", base), ("untimed", cfg)):
+        _, r, f, w, _ = run_session(tmp_path / name, c, {ORCH: orch}, FakeWorld(notes_at=(0.4,)))
+        texts = [m.content if isinstance(m.content, str) else "" for req in f[ORCH].requests for m in req["messages"]
+                 if m.role == "user"] + [res.content for req in f[ORCH].requests for m in req["messages"]
+                                          if m.role == "tool" for res in m.tool_results]
+        runs[name] = (texts, [x for x, _ in w.calls], r)
+    timed, untimed = runs["timed"], runs["untimed"]
+    assert timed[1] == untimed[1] == ["Calendar__get_events"]
+    assert any(re.search(r"\d+:\d\d of \d+:\d\d elapsed", t) for t in timed[0])
+    assert any(re.search(r"\[waited \d+s\]", t) for t in timed[0])
+    assert any(t.startswith("[0:00 elapsed] Notification from the apps:") for t in timed[0])
+    for t in untimed[0]:
+        assert "elapsed" not in t and not re.search(r"\[waited \d", t), t
+    assert any(t.startswith("Notification from the apps:\nCalendar: invite 0") for t in untimed[0])
+    assert "Calendar__get_events ok" in untimed[0] and "[waited]" in untimed[0]  # results with no note after them
+
+
+def test_session_time_config():
+    with pytest.raises(ConfigError, match="session_time: expected true or false"):
+        gaia2_config(session_time="no")
+    for extra in ({"cot_clock": "session", "cot_clock_mode": "events"}, {"tool_clock": True},
+                  {"time_interrupt_every_sec": 15}):
+        with pytest.raises(ConfigError, match="session_time false leaves the session's time out"):
+            gaia2_config(session_time=False, **extra)
+    assert gaia2_config().interactive.session_time is True
+
+
+def test_untimed_note():
+    from subagents_bench.prompts import untimed_note
+    assert untimed_note(None, None) == ""
+    assert untimed_note(["sub-1", "sub-2"], 3) == "[subagents running: sub-1, sub-2; dispatch budget left: 3]"
+    assert untimed_note([], None) == "[subagents running: none]"
 
 def test_leak_fields_count_the_models_own_stamps():
     from subagents_bench.tool_clock import leak_fields

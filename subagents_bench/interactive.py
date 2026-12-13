@@ -79,7 +79,7 @@ from .llm import (BillingError, CallCancel, CallInterrupted, ChatClient, LLMErro
                   ToolResult, ToolSpec)
 from .orchestrator import SPAWN_SPEC, Orchestrator
 from .prompts import (COT_EVENT, FIRST_HINT, HURRY_UP, NOTIFICATION_EVENT, REPORT_EVENT, REPORTED_SCOPE, UNKNOWN_TOOL,
-                      USER_EVENT, WAIT_RESULT, clock, cot_clock_note, cot_events_note, cot_stamp,
+                      USER_EVENT, WAIT_RESULT, WAIT_RESULT_UNTIMED, clock, untimed_note, cot_clock_note, cot_events_note, cot_stamp,
                       gaia2_interactive_prompt, gaia2_request_text, interactive_note, interactive_prompt, partial_turn,
                       request_text, time_channel_note, timer_event)
 from .records import EpisodeRecorder
@@ -163,6 +163,8 @@ ELIDED_REPORT = "[elided to keep the conversation within its size limit: {n} cha
 ELIDED_PARTIAL = "[elided to keep the conversation within its size limit: {n} characters of an interrupted reply]"
 ELIDE_MIN_CHARS = 200
 ELIDE_TO = 0.75  # elide down to this fraction of max_context_chars, so the prompt prefix changes rarely
+
+UNTIMED_RE = re.compile(r"^\[\d+:\d\d elapsed\] ")  # a delivered event's stamp (interactive.session_time false)
 
 
 class InteractiveOrchestrator(Orchestrator):
@@ -704,18 +706,18 @@ class InteractiveOrchestrator(Orchestrator):
         for h in hints:
             t_ready = self.t0 + h.t_offset
             self._hint_record(h, now, step)
-            parts.append((t_ready, USER_EVENT.format(at=clock(t_ready - self.t0), text=self._request_text(h))))
+            parts.append((t_ready, self._untimed(USER_EVENT.format(at=clock(t_ready - self.t0), text=self._request_text(h)))))
         for n in notes:
             self._note_record(n, now, step)
-            parts.append((n.t, NOTIFICATION_EVENT.format(at=clock(n.t - self.t0), text=n.text)))
+            parts.append((n.t, self._untimed(NOTIFICATION_EVENT.format(at=clock(n.t - self.t0), text=n.text))))
         cap = max(2000, self.cfg.tools.max_output_chars // max(len(done), 1))
         for d, r, t_end in done:
             self._report_record(d, r, t_end, now, step)
             body = truncate(r.report, cap)
             self.report_bodies.append(body)
-            parts.append((t_end, REPORT_EVENT.format(at=clock(t_end - self.t0), agent=d.agent_id, status=r.status,
-                                                     steps=r.steps_used, instruction=truncate(d.instruction, 300),
-                                                     report=body)))
+            parts.append((t_end, self._untimed(REPORT_EVENT.format(
+                at=clock(t_end - self.t0), agent=d.agent_id, status=r.status, steps=r.steps_used,
+                instruction=truncate(d.instruction, 300), report=body))))
         text = "\n\n".join(p for _, p in sorted(parts, key=lambda x: x[0]))
         if ticks:  # the time interrupt's message, last: the time when it is sent, for every tick since the last one
             stamp = self._stamp(now)
@@ -860,7 +862,15 @@ class InteractiveOrchestrator(Orchestrator):
 
     # -- steps and tools ---------------------------------------------------------------------
 
+    def _untimed(self, text: str) -> str:
+        """A delivered event's text, less its leading "[m:ss elapsed] " with interactive.session_time false."""
+        return text if self.icfg.session_time else UNTIMED_RE.sub("", text, count=1)
+
     def _note(self, step: int) -> str:
+        if not self.icfg.session_time:  # no time: what a background manager also needs, else no note
+            with self.cv:
+                running = [d.agent_id for d, _ in self.live.values()] if self.background else None
+            return untimed_note(running, self.dispatches_left if self.subagents else None)
         with self.cv:
             now = time.time()
             running = [(d.agent_id, now - t) for d, t in self.live.values()] if self.background else None
@@ -885,7 +895,7 @@ class InteractiveOrchestrator(Orchestrator):
                 self.idle = True
             elif how == "time":
                 self.n_time_wait_ends += 1
-            return ToolOutput(WAIT_RESULT.format(sec=time.time() - t))
+            return ToolOutput(WAIT_RESULT.format(sec=time.time() - t) if self.icfg.session_time else WAIT_RESULT_UNTIMED)
 
         return self.rec.tool(self.who, step, call_id, tc, wait)
 
