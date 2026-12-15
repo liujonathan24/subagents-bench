@@ -146,9 +146,9 @@ There are four tasks. All four use the same image and the same grader panel.
 1. Run `scripts/setup.sh` (see [Setup](#setup)). It installs the `prime` extra that harbor needs to run tasks on Prime.
 2. Log in to the Prime CLI with `prime login`. The model calls and the sandboxes both use this login. A
    `PRIME_API_KEY` in `.env` is not necessary. If it is set, it takes priority.
-3. Get the game. `scripts/get_connectk.sh` clones [connect-k](https://github.com/liujonathan24/connect-k) at the
-   pinned commit into `.cache/connect-k`. The repository is private, so you need read access to it.
-4. Write the four tasks. The generated folders hold a copy of the private connect-k code, so git ignores `tasks/`.
+3. The game, its bots and its trainer (the Connect-k contest code at commit `fc45914`) are in
+   `third_party/connect-k`, so there is nothing to fetch.
+4. Write the four tasks. Git ignores the generated `tasks/` folders.
 
 ```bash
 IMAGE=prime/jonathanliu/connectk-train:v2
@@ -158,8 +158,9 @@ IMAGE=prime/jonathanliu/connectk-train:v2
 .venv/bin/python -m subagents_bench.connectk.task tasks/connectk_open     --image $IMAGE --open
 ```
 
-The image `prime/jonathanliu/connectk-train:v2` is private to our Prime team. Outside the team, push your own image
-from the build context that the first command writes, and set `IMAGE` to the name that `prime images list` shows:
+The image `prime/jonathanliu/connectk-train:v2` is public on Prime, so any Prime account can run it. To change the
+image, push your own from the build context that the first command writes, and set `IMAGE` to the name that
+`prime images list` shows:
 
 ```bash
 prime images push connectk-train:v2 --context tasks/connectk/connectk-train/environment

@@ -7,7 +7,7 @@
 # Runs every (cores, seed) pair at once: creates a sandbox (IMAGE, 2 GB per core, at least 4 GB, MINUTES + 40 minute
 # timeout), installs numpy and CPU torch, trains for MINUTES (default 10) against OPPONENTS (all | given; default
 # given), scores the network against the bots, downloads OUT_DIR/c<cores>_s<seed>.json and the training log, and
-# deletes the sandbox. Needs the prime CLI logged in and the Connect-k checkout (scripts/get_connectk.sh).
+# deletes the sandbox. Needs the prime CLI logged in. The Connect-k code is third_party/connect-k (CONNECTK_DIR to override).
 #
 # Passed to the bench (subagents_bench/connectk/bench.py): STARTER, CONFIG, NET, CHECKPOINT_EVERY, CURVE_OPENINGS,
 # VARIANTS, VARIANT_SHARE. INIT_FILE=PATH uploads weights to start from; SAVE_WEIGHTS=1 downloads the trained
@@ -19,7 +19,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${1:?OUT_DIR}"; CORES_LIST="${2:?CORES}"; SEEDS="${3:?SEEDS}"; MINUTES="${4:-10}"; OPPONENTS="${5:-given}"
-CK="${CONNECTK_DIR:-$ROOT/.cache/connect-k}"
+CK="${CONNECTK_DIR:-$ROOT/third_party/connect-k}"
 IMAGE="${IMAGE:-python:3.11}"; TAG="${TAG:-}"
 PASS=""
 INIT_FILE="${INIT_FILE:-}"; SAVE_WEIGHTS="${SAVE_WEIGHTS:-}"
