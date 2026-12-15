@@ -5,5 +5,5 @@
 pkill -9 -f python 2>/dev/null
 sleep 1
 mkdir -p /logs/verifier
-cp /var/lib/sb/cpu.log /var/lib/sb/t0 /var/lib/sb/deadline /logs/verifier/ 2>/dev/null
+cp /var/lib/sb/cpu.log /var/lib/sb/t0 /var/lib/sb/deadline /var/lib/sb/work.jsonl /logs/verifier/ 2>/dev/null
 cd /tests && PYTHONPATH=/tests/sb CONNECTK_DIR=/tests/ck python3 /tests/grade.py

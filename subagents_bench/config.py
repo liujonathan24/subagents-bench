@@ -18,6 +18,7 @@ SPAWN_MODES = ("blocking", "background")
 HINT_DETAILS = ("files", "tests", "report", "symptom")
 SESSION_SCOPES = ("reported", "all")
 INTERACTIVE_TASKS = ("swe", "connectk")
+CONNECTK_HANDOUTS = ("handout", "handout_v2")  # interactive.connectk_handout: harness/harbor_agent.py
 CHANGE_KINDS = ("cancel", "undo")  # interactive.change_of_plan
 COT_CLOCKS = ("session", "utc", "blank", "labels")  # interactive.cot_clock (labels: the event clock only)
 COT_CLOCK_MODES = ("interval", "events")  # interactive.cot_clock_mode
@@ -110,6 +111,9 @@ class InteractiveConfig:
     # (docs/CONNECTK.md): its own system prompt, a timed `wait`, and the harness's Connect 5 hook (the deadline and
     # the CPU sampler in the sandbox, harness/harbor_agent.py)
     task: str = "swe"
+    # interactive.task connectk: the handout folder under subagents_bench/connectk whose files the harness copies into
+    # the sandbox (handout: the PPO starter; handout_v2: the imitation task, gen_data.py and clone.py)
+    connectk_handout: str = "handout"
     interval_sec: float = 300.0  # hint k (0-based) is sent at k * interval_sec
     max_hints: int | None = None  # None: as many as fit in the wall clock (and the task has)
     # Isolated baseline: send only the bug at this 0-based position of the order, at the start, so each
@@ -303,6 +307,9 @@ def _check_interactive(cfg: ExperimentConfig) -> None:
     i = cfg.interactive
     if i.task not in INTERACTIVE_TASKS:
         raise ConfigError(f"interactive.task: {i.task!r} is not one of {', '.join(INTERACTIVE_TASKS)}")
+    if i.connectk_handout not in CONNECTK_HANDOUTS:
+        raise ConfigError(f"interactive.connectk_handout: {i.connectk_handout!r} is not one of "
+                          f"{', '.join(CONNECTK_HANDOUTS)}")
     if i.task == "connectk" and (cfg.topology != "single" or i.replies or i.self_timer
                                  or i.respond_within_sec is not None or i.end_when_idle is not True):
         raise ConfigError("interactive.task connectk: one agent and no user messages, and a turn without a tool "

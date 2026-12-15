@@ -1,6 +1,11 @@
 """Write the Connect 5 timed-training harbor task (docs/CONNECTK.md, *The task*).
 
     python -m subagents_bench.connectk.task tasks/connectk --image IMAGE     # IMAGE: from `prime images push`
+    python -m subagents_bench.connectk.task tasks/connectk_imitate --image IMAGE --imitation
+
+With ``--imitation``, the task is ``connectk-imitate`` (docs/CONNECTK.md, *The imitation task*): the instruction of
+``handout_v2``, and the grader loads the weights into its own copy of ``handout_v2/model.py``. The image is the same;
+the harness copies the handout_v2 files into the sandbox (``interactive.connectk_handout: handout_v2``).
 
 Writes ``OUT/connectk-train/``:
 
@@ -27,6 +32,7 @@ from . import connectk_dir
 from .panel import GIVEN
 
 NAME = "connectk-train"
+NAME_IMITATION = "connectk-imitate"
 HERE = Path(__file__).resolve().parent
 HANDOUT_BOTS = ("random", *GIVEN, "balanced")  # balanced: connectk's `check` plays it
 CPUS, MEMORY_MB, STORAGE_MB = 4, 8192, 10240
@@ -77,18 +83,18 @@ BOTS["connect5"] = {{n: s for n, s in BOTS["connect5"].items() if n in {names!r}
 IGNORE = shutil.ignore_patterns("_build", "__pycache__", "*.pyc", ".DS_Store")
 
 
-def write_task(out: Path, image: str, agent_timeout: float = 7200.0) -> Path:
+def write_task(out: Path, image: str, agent_timeout: float = 7200.0, imitation: bool = False) -> Path:
     ck = connectk_dir()
     if not (ck / "connectk" / "core.py").is_file():
         raise SystemExit(f"no connect-k checkout at {ck}: run scripts/get_connectk.sh")
-    task = out / NAME
+    task = out / (NAME_IMITATION if imitation else NAME)
     if task.exists():
         shutil.rmtree(task)
     env, tests = task / "environment", task / "tests"
     env.mkdir(parents=True)
     (task / "task.toml").write_text(TASK_TOML.format(agent_timeout=agent_timeout, image=image, cpus=CPUS,
                                                      memory_mb=MEMORY_MB, storage_mb=STORAGE_MB))
-    shutil.copy(HERE / "handout" / "instruction.md", task / "instruction.md")
+    shutil.copy(HERE / ("handout_v2" if imitation else "handout") / "instruction.md", task / "instruction.md")
 
     (env / "Dockerfile").write_text(DOCKERFILE)
     shutil.copytree(ck / "connectk", env / "connectk", ignore=IGNORE)
@@ -100,6 +106,8 @@ def write_task(out: Path, image: str, agent_timeout: float = 7200.0) -> Path:
     shutil.copy(HERE / "handout" / "submit", env / "submit")
 
     shutil.copytree(HERE / "grader", tests, ignore=IGNORE)
+    if imitation:  # the grader's own network: only the submitted weights and make_net arguments count
+        shutil.copy(HERE / "handout_v2" / "model.py", tests / "model.py")
     shutil.copytree(ck / "connectk", tests / "ck" / "connectk", ignore=IGNORE)
     (tests / "ck" / "organizer").mkdir(parents=True)
     for f in ("__init__.py", "heldout.py", "strong.c"):
@@ -118,8 +126,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("out", type=Path, help="the dataset dir (a sweep's dataset_path)")
     ap.add_argument("--image", required=True, help="the task image, as `prime images push` names it")
+    ap.add_argument("--imitation", action="store_true", help="the imitation task (handout_v2)")
     args = ap.parse_args()
-    print(write_task(args.out, args.image))
+    print(write_task(args.out, args.image, imitation=args.imitation))
 
 
 if __name__ == "__main__":
