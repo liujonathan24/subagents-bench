@@ -142,7 +142,8 @@ class Orchestrator:
             if not r.tool_calls:
                 if not cut_off:
                     return "no_tool_call"
-                self._add(Message("user", f"{LENGTH_CUTOFF_NOTE}\n\n{self._note(step)}"))
+                note = self._note(step)
+                self._add(Message("user", f"{LENGTH_CUTOFF_NOTE}\n\n{note}" if note else LENGTH_CUTOFF_NOTE))
                 return None
             results: list[ToolResult] = []
             for tc in r.tool_calls:
@@ -155,8 +156,9 @@ class Orchestrator:
                 results.append(ToolResult(tc.id, out.text, out.is_error))
                 if self.rec.stop_event.is_set():
                     raise AgentStopped("episode stopped")
-            last = results[-1]
-            results[-1] = ToolResult(last.call_id, f"{last.content}\n\n{self._note(step)}", last.is_error)
+            last, note = results[-1], self._note(step)
+            if note:  # interactive.time_notes false: no note
+                results[-1] = ToolResult(last.call_id, f"{last.content}\n\n{note}", last.is_error)
             self._add(Message("tool", tool_results=results))
             return "finished" if finished else None
         finally:

@@ -1,0 +1,9 @@
+# A smoke of the clock-tool arm (connectk_time_clock.yaml): one 3-minute session. It checks that the agent gets the
+# `clock` tool and the prompt line, and that a call returns the minutes that remain.
+#   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_clock_smoke.yaml --jobs-at-once 1
+extends: configs/sweeps/connectk_time.yaml
+inherit_conditions: false
+name: connectk_time_clock_smoke
+rounds: 1
+conditions:
+  clock_smoke: {interactive: {wall_clock_sec: 180, clock_tool: true}}

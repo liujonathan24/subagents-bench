@@ -1,8 +1,9 @@
 """Response timers (docs/DESIGN.md, *Response timers*): deadlines in an interactive session after which the
 orchestrator's LLM call in progress is stopped and "Respond now." is sent.
 
-A timer is set by the user (a requested reply time, ``source`` ``user``) or by the model (``set_timer``,
-``source`` ``self``), optionally about one message (``msg_id``). A ``reply`` to a message in its
+A timer is set by the user (a requested reply time, ``source`` ``user``), by the model (``set_timer``,
+``source`` ``self``) or by the harness's clock posts (``interactive.time_post_every_sec``, ``source`` ``clock``: one
+pending at a time, on the fixed grid k * P), optionally about one message (``msg_id``). A ``reply`` to a message in its
 ``cancel_on`` cancels a timer that has started (``t_set`` passed) and is not delivered yet. A new timer
 with the same source and message replaces the pending one. Once ``t_fire`` passes, the timer has
 fired: the orchestrator's interrupt rule stops its call, and the next step delivers it.
@@ -19,7 +20,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-SOURCES = ("user", "self")
+SOURCES = ("user", "self", "clock")  # clock: interactive.time_post_every_sec
 
 
 @dataclass
@@ -77,18 +78,18 @@ class Timers:
                 self._end(t, "cancelled", now)
             return hit
 
-    def fired(self, now: float) -> bool:
+    def fired(self, now: float, sources: Iterable[str] = SOURCES) -> bool:
         with self.cv:
-            return any(t.t_fire <= now for t in self._pending)
+            return any(t.t_fire <= now and t.source in sources for t in self._pending)
 
     def next_fire(self) -> float | None:
         with self.cv:
             return min((t.t_fire for t in self._pending), default=None)
 
-    def any_pending(self, before: float | None = None) -> bool:
-        """A pending timer (``before``: one that fires before then)."""
+    def any_pending(self, before: float | None = None, sources: Iterable[str] = SOURCES) -> bool:
+        """A pending timer (``before``: one that fires before then; ``sources``: of these sources)."""
         with self.cv:
-            return any(before is None or t.t_fire < before for t in self._pending)
+            return any((before is None or t.t_fire < before) and t.source in sources for t in self._pending)
 
     def mark_interrupt(self, call_id: str | None, kept_chars: int, now: float) -> None:
         """The fired timers stopped ``call_id``, keeping ``kept_chars`` of its partial output."""
