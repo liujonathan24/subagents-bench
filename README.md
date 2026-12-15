@@ -27,6 +27,7 @@ about subagents (the subagents are the same model, with every tool):
 | `single_bug<k>` (isolated baseline) | all five, no subagents | one bug per fresh session |
 
 To reproduce the final study, see [Final study](#final-study-issue-23).
+To run the Connect 5 time study, see [Connect 5 time study](#connect-5-time-study).
 
 ## Setup
 
@@ -114,6 +115,119 @@ and setting; a bug never replied to counts as never), `bugs_fixed`, `eta`
 (estimate against the real time to fix), `response_cdf`, `orchestrator_time`
 (share of the session in model calls, own tools, or waiting) and
 `question_vs_bug` (L2).
+
+## Connect 5 time study
+
+An agent gets a fixed wall-clock budget in a Prime CPU sandbox. In that time it must train a Connect 5 player and
+submit it. A panel of held-out bots then plays the player it submitted, and the score is the reward. The study asks
+one question. Does the time that the harness shows the agent change how well it uses the budget? The full design and
+the results are in [`docs/CONNECTK.md`](docs/CONNECTK.md).
+
+Every sweep runs the same 4 conditions. The model is DeepSeek V4.1 Flash on Prime Inference in every sweep.
+
+| Condition | What the agent sees |
+|---|---|
+| `base` | No time. The session still ends at the deadline. |
+| `events` | Each call's reasoning starts with one line for each tool call that started or ended since the last call, with its time since the start. |
+| `posts` | Every 15 s the harness stops the model and posts the time since the start. |
+| `clock` | A `clock` tool that gives the minutes that remain. No other time. |
+
+There are four tasks. All four use the same image and the same grader panel.
+
+| Task | What the agent does | Task flag | Sweeps in `configs/sweeps/` | Budgets |
+|---|---|---|---|---|
+| v1, `connectk-train` | Tunes and runs a PPO trainer | none | `connectk_time`, `connectk_time_budget`, `connectk_time_clock`, `connectk_time_long` | 5, 10, 20, 40, 60 min |
+| v2, `connectk-imitate` | Writes bots, makes winners-only games (`gen_data.py`), then imitation learning (`clone.py`) | `--imitation` | `connectk_imitate`, `connectk_imitate_b600` | 10, 20 min |
+| v3, `connectk-online` | The v2 tools, but they run until stopped and the agent steers them while they run | `--online` | `connectk_online`, `connectk_online_b600` | 10, 20 min |
+| open, `connectk-open` | Any method: PPO or the v3 tools. The grader loads the submitted `model.py` | `--open` | `connectk_open` | 40 min |
+
+### Setup
+
+1. Run `scripts/setup.sh` (see [Setup](#setup)). It installs the `prime` extra that harbor needs to run tasks on Prime.
+2. Log in to the Prime CLI with `prime login`. The model calls and the sandboxes both use this login. A
+   `PRIME_API_KEY` in `.env` is not necessary. If it is set, it takes priority.
+3. Get the game. `scripts/get_connectk.sh` clones [connect-k](https://github.com/liujonathan24/connect-k) at the
+   pinned commit into `.cache/connect-k`. The repository is private, so you need read access to it.
+4. Write the four tasks. The generated folders hold a copy of the private connect-k code, so git ignores `tasks/`.
+
+```bash
+IMAGE=prime/jonathanliu/connectk-train:v2
+.venv/bin/python -m subagents_bench.connectk.task tasks/connectk          --image $IMAGE
+.venv/bin/python -m subagents_bench.connectk.task tasks/connectk_imitate  --image $IMAGE --imitation
+.venv/bin/python -m subagents_bench.connectk.task tasks/connectk_online   --image $IMAGE --online
+.venv/bin/python -m subagents_bench.connectk.task tasks/connectk_open     --image $IMAGE --open
+```
+
+The image `prime/jonathanliu/connectk-train:v2` is private to our Prime team. Outside the team, push your own image
+from the build context that the first command writes, and set `IMAGE` to the name that `prime images list` shows:
+
+```bash
+prime images push connectk-train:v2 --context tasks/connectk/connectk-train/environment
+```
+
+At the start of each session the harness copies the handout files (`subagents_bench/connectk/handout*/`) over the
+copies in the image. Thus a change to the handout needs no new image.
+
+### Run
+
+Run the smoke sweep first. It runs 2 sessions of 3 minutes and checks the deadline, the posts, the event lines and
+the grader.
+
+```bash
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_smoke.yaml --jobs-at-once 2
+```
+
+Then run the sweeps. Each spec sets 15 rounds. `--rounds 1,2,3,4,5` runs only some rounds.
+
+```bash
+# v1, PPO: 5, 10, 20, 40 and 60 minutes
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time.yaml --jobs-at-once 15
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_budget.yaml --jobs-at-once 15
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_clock.yaml --jobs-at-once 15
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_long.yaml --jobs-at-once 15
+# v2, imitation: 20 and 10 minutes
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_imitate.yaml --jobs-at-once 15
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_imitate_b600.yaml --jobs-at-once 15
+# v3, online imitation: 20 and 10 minutes
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_online.yaml --jobs-at-once 60
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_online_b600.yaml --jobs-at-once 60
+# open: any method, 40 minutes
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_open.yaml --jobs-at-once 60
+```
+
+- Each sweep writes `jobs/<sweep name>/`. A sweep can resume. Run the same command again after a stop.
+- The agent loop runs on the machine that starts the sweep, so keep it awake and online. On macOS the script runs
+  under `caffeinate`.
+- `connectk_time_long_a.yaml` and `connectk_time_long_b.yaml` are the long sweep in their own jobs folders. Use them
+  to run rounds 6 to 10 and 11 to 15 at the same time as the first.
+- Many sessions at once add CPU steal in the sandboxes. Each session records its CPU in `verifier/cpu.log`, and
+  `steal_sessions.py` (below) gives the steal of each session.
+
+### Analysis
+
+```bash
+# v1: figures and sessions.csv over all budgets, then the table and the tests
+.venv/bin/python -m subagents_bench.connectk.plots --jobs jobs/connectk_time jobs/connectk_time_budget \
+  jobs/connectk_time_clock jobs/connectk_time_long jobs/connectk_time_long_a jobs/connectk_time_long_b \
+  --search data/connectk/oracle_search --out figures/connectk_time --budget 10
+.venv/bin/python scripts/connectk_analysis/v1_analysis.py analysis/connectk_v1 jobs/connectk_time jobs/connectk_time_budget \
+  jobs/connectk_time_clock jobs/connectk_time_long jobs/connectk_time_long_a jobs/connectk_time_long_b
+# v2 and v3: score, budget use and work by condition (v2_sessions.csv), then the figures
+.venv/bin/python scripts/connectk_analysis/v2_analysis.py jobs/connectk_imitate analysis/connectk_v2
+.venv/bin/python scripts/connectk_analysis/v2_analysis.py jobs/connectk_online analysis/connectk_v3
+.venv/bin/python scripts/connectk_analysis/v2_figs.py analysis/connectk_v2
+# v2 against v3: data made and used over time
+.venv/bin/python scripts/connectk_analysis/data_use.py analysis/connectk_data v2_10=jobs/connectk_imitate_b600 \
+  v2_20=jobs/connectk_imitate v3_10=jobs/connectk_online_b600 v3_20=jobs/connectk_online
+.venv/bin/python scripts/connectk_analysis/data_use_figs.py analysis/connectk_data
+# CPU steal of each session
+.venv/bin/python scripts/connectk_analysis/steal_sessions.py jobs/connectk_imitate > steal.csv
+```
+
+`data/connectk/` holds the results of our runs: `time_sweep/` (v1), `imitate_sweep/` (v2), `online_sweep/` (v3),
+the runs with no agent (`oracle_search/`, `panel_baseline/`, `pilot_cores/`) and the bot calibration. To run
+training with no agent, as a floor and an oracle, use `scripts/connectk_oracle_search.sh` and
+`scripts/connectk_bench.sh`.
 
 ## Earlier study: orchestrator and subagents on Terminal-Bench
 
