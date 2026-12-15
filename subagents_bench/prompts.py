@@ -8,6 +8,7 @@ model instances"), so the same-model control reads the same text, and the defaul
 
 from __future__ import annotations
 
+import re
 import time
 
 from .config import ExperimentConfig
@@ -244,7 +245,7 @@ The session lasts {minutes} minutes from the first message, then ends wherever y
 user messages{and_reports} are delivered between your steps: a step is one response with its \
 tool calls, and anything that arrives during a step waits until all of its tools have \
 finished. A new request adds to the work: keep working on every earlier request unless the \
-user says otherwise. A note after each step shows the time used{running}. When you have \
+user says otherwise. {time_note}When you have \
 nothing to do until {until}, call `wait`.
 
 ## Tools
@@ -362,6 +363,9 @@ STATUS_REQUEST = ("Status check #{id}: how long until each of your bug requests 
 USER_EVENT = "[{at} elapsed] Message from the user:\n{text}"
 REPORT_EVENT = "[{at} elapsed] Report from subagent {agent} ({status}, {steps} steps) on: {instruction}\n{report}"
 WAIT_RESULT = "[waited {sec:.0f}s]"
+WAIT_RESULT_UNTIMED = "[waited]"  # interactive.session_time or interactive.time_notes false
+# interactive.time_post_every_sec: the harness's clock post (docs/CONNECTK.md, *Time conditions*)
+CLOCK_POST = "Time: +{hms} since the session started."
 RESPOND_WITHIN = "\n\nPlease reply within {sec:g} seconds."  # interactive.respond_within_sec
 # Response timers (docs/DESIGN.md, *Response timers*)
 RESPOND_NOW = "Respond now."
@@ -385,6 +389,21 @@ COT_CLOCK_MEANING = {
 }
 
 
+TIME_NOTE_LINE = "A note after each step shows the time used{running}. "
+ELAPSED_HEADER = re.compile(r"^\[\d+:\d\d elapsed\] ")
+
+
+def untimed(text: str) -> str:
+    """A delivered message without its elapsed-time header (interactive.time_notes false)."""
+    return ELAPSED_HEADER.sub("", text, count=1)
+
+
+def hms(sec: float) -> str:
+    """Time since the session started as HH:MM:SS ("00:04:12")."""
+    sec = max(0, int(sec))
+    return f"{sec // 3600:02d}:{sec // 60 % 60:02d}:{sec % 60:02d}"
+
+
 def clock(sec: float) -> str:
     sec = max(0, int(sec))
     return f"{sec // 60}:{sec % 60:02d}"
@@ -394,18 +413,20 @@ def utc_clock(t: float) -> str:
     return time.strftime("%H:%M:%S", time.gmtime(t))
 
 
-def cot_stamp(kind: str, t: float, t0: float) -> str:
+def cot_stamp(kind: str, t: float, t0: float, utc_offset: float = 0.0) -> str:
     """The stamp for time ``t`` of a session that started at ``t0``: "[3:12 elapsed]", "[05:35:54 UTC]", or ""
-    (blank)."""
-    return COT_STAMP[kind].format(elapsed=clock(t - t0), utc=utc_clock(t))
+    (blank). ``utc_offset``: added to the wall clock for UTC (a Gaia2 world's: its apps' clock)."""
+    return COT_STAMP[kind].format(elapsed=clock(t - t0), utc=utc_clock(t + utc_offset))
 
 
-def cot_clock_note(kind: str, every_sec: float, t0: float, wall_clock_sec: float, own_line: bool = False) -> str:
+def cot_clock_note(kind: str, every_sec: float, t0: float, wall_clock_sec: float, own_line: bool = False,
+                   utc_offset: float = 0.0) -> str:
     """The system prompt's paragraph about the stamps ("" for blank, which writes none). ``own_line``: the model's
     stamps stand on a line of their own (cot_clock.stamp_on_own_line), else they open a line the model goes on."""
     if kind not in COT_CLOCK_MEANING:
         return ""
-    meaning = COT_CLOCK_MEANING[kind].format(start=utc_clock(t0), end=utc_clock(t0 + wall_clock_sec))
+    meaning = COT_CLOCK_MEANING[kind].format(start=utc_clock(t0 + utc_offset),
+                                             end=utc_clock(t0 + utc_offset + wall_clock_sec))
     example = cot_stamp(kind, t0 + 192, t0) if kind == "session" else "[05:35:54 UTC]"
     return COT_CLOCK.format(every=every_sec, where=COT_CLOCK_WHERE[own_line], example=example, meaning=meaning)
 
@@ -419,17 +440,64 @@ def timer_event(source: str, at: float, set_at: float, msg_id: int | None) -> st
                                    set_at=clock(set_at), text=RESPOND_NOW)
 
 
-def partial_turn(reasoning: str, text: str, cap: int) -> str | None:
-    """A timer-interrupted call's assistant turn: what it streamed (reasoning, then text) as visible text,
-    within ``cap`` characters (head and tail); None if nothing streamed. Visible text, not
-    reasoning_content: chat templates drop the reasoning of turns before the newest user message, and
-    hosted models reject unsigned partial thinking."""
-    body = "\n\n".join(x.strip() for x in (reasoning, text) if x.strip())
+PARTIAL_TOOL_CALL = "[tool call not finished, not run: {name} {args}]"
+
+
+def partial_turn(reasoning: str, text: str, cap: int, calls: list[tuple[str, str]] = ()) -> str | None:
+    """A timer-interrupted call's assistant turn: what it streamed (reasoning, then text, then any tool call it had
+    started, which is not run) as visible text, within ``cap`` characters (head and tail); None if nothing streamed.
+    Visible text, not reasoning_content: chat templates drop the reasoning of turns before the newest user message,
+    and hosted models reject unsigned partial thinking."""
+    started = [PARTIAL_TOOL_CALL.format(name=n or "?", args=a.strip()).replace(" ]", "]") for n, a in calls]
+    body = "\n\n".join(x.strip() for x in (reasoning, text, *started) if x.strip())
     return INTERRUPTED_TURN.format(body=truncate(body, cap)) if body else None
 
 
-def interactive_prompt(cfg: ExperimentConfig, workdir: str) -> str:
+# interactive.task connectk (docs/CONNECTK.md): one fixed task, no user messages, a wall-clock budget
+CONNECTK = """\
+You are an autonomous agent working on a Linux machine with {cores} CPU cores. Your task is in the first \
+user message. Nobody answers questions.
+
+## Session
+The session lasts {minutes} minutes from the first message, then ends wherever you are. The time runs \
+while you think and while your commands run. When the session ends, every command still running is \
+stopped. Only the last submission made before the end counts: work that is not submitted is lost. \
+To end the session early, reply without a tool call.{posts}
+
+## Tools
+{tools}
+Relative paths are resolved against your shell's current directory, which starts in {workdir}.
+"""
+CONNECTK_WAIT_LINE = "- `wait`: pause for timeout_sec seconds, for example while a command runs in the background."
+CONNECTK_CLOCK_LINE = "- `clock`: show how many minutes of the session remain."  # interactive.clock_tool
+CLOCK_RESULT = "{min:.1f} minutes remaining."
+CONNECTK_POSTS = """
+
+## Clock
+Every {every:g} seconds the harness posts the time since the session started, like \
+"Time: +00:04:15 since the session started.". A post stops whatever you are generating, \
+thinking, text or a tool call: what you generated so far is kept, but a tool call it stopped is not \
+run, so call it again if you still want it. A post also ends a `wait`. A post that comes while a \
+command runs is shown when the command ends."""
+
+
+def connectk_prompt(cfg: ExperimentConfig, workdir: str, cores: int) -> str:
+    """The system prompt of ``interactive.task: connectk``: no messages, no step notes; with
+    ``time_post_every_sec``, a paragraph about the clock posts; with ``clock_tool``, a line for the `clock` tool.
+    The event clock adds its own paragraph."""
+    b, i = cfg.budget, cfg.interactive
+    lines = [TOOL_LINES[t].format(t=b.command_timeout_sec, tmax=b.max_command_timeout_sec)
+             for t in cfg.orchestrator_tools] + [CONNECTK_WAIT_LINE] + \
+        ([CONNECTK_CLOCK_LINE] if i.clock_tool else [])
+    posts = CONNECTK_POSTS.format(every=i.time_post_every_sec) if i.time_post_every_sec is not None else ""
+    return CONNECTK.format(cores=cores, minutes=f"{i.wall_clock_sec / 60:g}", posts=posts, tools="\n".join(lines),
+                           workdir=workdir)
+
+
+def interactive_prompt(cfg: ExperimentConfig, workdir: str, cores: int = 4) -> str:
     b, s, i = cfg.budget, cfg.subagent, cfg.interactive
+    if i.task == "connectk":
+        return connectk_prompt(cfg, workdir, cores)
     names = cfg.orchestrator_tools
     subagents = cfg.topology == "subagents"
     background = subagents and s.spawn_mode == "background"
@@ -447,7 +515,8 @@ def interactive_prompt(cfg: ExperimentConfig, workdir: str) -> str:
     if subagents and not {"bash", "edit_file"} & set(names):
         lines.append(MANAGER_NOTE + (" " + NO_READ_NOTE if not names else ""))
     text = INTERACTIVE.format(minutes=f"{i.wall_clock_sec / 60:g}", and_reports=" and subagent reports" if background else "",
-                              running=" and the subagents running" if background else "", until=until,
+                              time_note=(TIME_NOTE_LINE.format(running=" and the subagents running" if background
+                                                               else "") if i.time_notes else ""), until=until,
                               tools="\n".join(lines), workdir=workdir)
     if i.replies:
         text += REPLIES + (CHANGE_REPLY if i.change_of_plan else "") + (REPLIES_BUNDLE if i.bundle > 1 else "") + \
@@ -486,6 +555,13 @@ def interactive_note(elapsed: float, total: float, running: list[tuple[str, floa
     return note + (f"; dispatch budget left: {dispatches_left}]" if dispatches_left is not None else "]")
 
 
+def untimed_note(running: list[str] | None, dispatches_left: int | None) -> str:
+    """The step note with interactive.session_time false: no time; the running subagents and the dispatch budget when
+    there are any, else "" (no note)."""
+    parts = ([f"subagents running: {', '.join(running) or 'none'}"] if running is not None else []) + \
+        ([f"dispatch budget left: {dispatches_left}"] if dispatches_left is not None else [])
+    return f"[{'; '.join(parts)}]" if parts else ""
+
 def request_text(kind: str, msg_id: int | None, text: str, urgent: bool = False, first: bool = False,
                  n_items: int = 1, within: float | None = None) -> str:
     """A scheduled user message as the agent reads it (after the elapsed-time header); a status
@@ -522,6 +598,7 @@ COT_EVENT = {
     "report": "report from {agent} received",
     "timer": "timer went off",
     "interrupted": "your response was interrupted",
+    "notification": "notification received",  # a Gaia2 world's (interactive.world)
 }
 UNKNOWN_TOOL = "unknown tool"
 COT_EVENTS = """
@@ -546,24 +623,130 @@ event you write did not happen.
 COT_EVENTS_WHAT = "each of your tool calls starting and ending, and each message or subagent report reaching you"
 COT_EVENTS_WHAT_INTERRUPTS = ("each of your tool calls starting and ending, each message or subagent report reaching "
                               "you, a timer going off and your response being interrupted")
+# a Gaia2 world's: one agent alone, so no subagent reports, and the apps' notifications
+COT_EVENTS_NOTIFICATIONS = ("each message or subagent report", "each message or notification from the apps")
 COT_EVENTS_MEANING = {
     "session": "minutes:seconds since the session started, the clock of the messages",
     "utc": "the time of day in UTC. The session started at {start} UTC and ends at {end} UTC",
 }
 
 
-def cot_events_note(kind: str, t0: float, wall_clock_sec: float, interrupts: bool = False) -> str:
+def cot_events_note(kind: str, t0: float, wall_clock_sec: float, interrupts: bool = False,
+                    utc_offset: float = 0.0, notifications: bool = False) -> str:
     """The system prompt's paragraph about the event clock's lines ("" for blank, which writes none; labels's has no
-    time). ``interrupts``: message interrupts or timers are on, so their lines can come too."""
+    time). ``interrupts``: message interrupts or timers are on, so their lines can come too. ``utc_offset`` as in
+    :func:`cot_stamp`; ``notifications``: a Gaia2 world's (one agent alone): the apps' notifications get lines, and
+    there are no subagent reports."""
     if kind == "labels":
-        return COT_EVENT_LABELS.format(what=COT_EVENTS_WHAT_INTERRUPTS if interrupts else COT_EVENTS_WHAT)
+        what = COT_EVENTS_WHAT_INTERRUPTS if interrupts else COT_EVENTS_WHAT
+        return COT_EVENT_LABELS.format(what=what.replace(*COT_EVENTS_NOTIFICATIONS) if notifications else what)
     if kind not in COT_EVENTS_MEANING:
         return ""
-    meaning = COT_EVENTS_MEANING[kind].format(start=utc_clock(t0), end=utc_clock(t0 + wall_clock_sec))
+    meaning = COT_EVENTS_MEANING[kind].format(start=utc_clock(t0 + utc_offset),
+                                              end=utc_clock(t0 + utc_offset + wall_clock_sec))
     if kind == "session":
         lines = [(190, "wait started"), (192, "wait ended"), (192, "message #4 received")]
         example = "\n".join(f"{cot_stamp(kind, t0 + dt, t0)} {label}" for dt, label in lines)
     else:
         example = "[05:35:50 UTC] wait started\n[05:35:52 UTC] wait ended\n[05:35:52 UTC] message #4 received"
     what = COT_EVENTS_WHAT_INTERRUPTS if interrupts else COT_EVENTS_WHAT
+    if notifications:
+        what = what.replace(*COT_EVENTS_NOTIFICATIONS)
     return COT_EVENTS.format(what=what, example=example, meaning=meaning)
+
+
+# The time on the chat endpoint, in the session clock. The tool clock (interactive.tool_clock; docs/DESIGN.md, *Tool
+# clock*): the event clock's lines for each tool call in its result instead of the reasoning; its paragraph is the
+# event clock's (COT_EVENTS) with only the channel changed: where the lines go, and that they come from the harness,
+# not from the tool, and need no reply. The time interrupt (interactive.time_interrupt_every_sec, *Time interrupt*):
+# the time as a user message every X seconds of the session, which stops the model's thinking or ends its wait; its
+# paragraph is the interval clock's (COT_CLOCK) with the channel and what the message does, and that it comes from the
+# harness, not from the user, and needs no reply (a user-role message that read as the user's would be answered, and
+# in a Gaia2 world a reply goes to the scenario's user and is judged). Only with them, so every other condition's
+# prompt stays as it was.
+TOOL_EVENTS = """
+## Clock
+The harness writes into the result of each of your tool calls a line for each thing that happened to the call, with \
+its time, each on a line of its own: the tool starting, at the start, and the tool ending, at the end. For example:
+{example}
+The times are {meaning}. These lines come from the harness, not from the tool, so you can see when things happened \
+and how long they took; they need no reply. Never write such lines yourself: an event you write did not happen.
+"""
+TIME_INTERRUPT = """
+## Clock
+Every {every:g} seconds of the session, the time is sent to you as a message of its own like {example}{meaning}. If \
+you are thinking then, the harness stops your response at the end of a line, keeps your thinking so far in the \
+conversation, and you go on from where you stopped; if you are waiting, the wait ends. These messages come from the \
+harness, not from the user, so you can see how much time passes; they are not a request and need no reply.
+"""
+
+
+def time_channel_note(channel: str | None, t0: float, every_sec: float | None = None) -> str:
+    """The system prompt's paragraph for the time on the chat endpoint (``config.time_channel``: ``tool_event``, the
+    tool clock, or ``msg_interval``, the time interrupt every ``every_sec``), in the session clock; "" for None."""
+    if channel == "tool_event":
+        example = "\n".join([f"{cot_stamp('session', t0 + 190, t0)} wait started", WAIT_RESULT.format(sec=2),
+                             f"{cot_stamp('session', t0 + 192, t0)} wait ended"])
+        return TOOL_EVENTS.format(example=example, meaning=COT_EVENTS_MEANING["session"])
+    if channel == "msg_interval":
+        return TIME_INTERRUPT.format(every=every_sec, example=cot_stamp("session", t0 + 192, t0),
+                                     meaning=COT_CLOCK_MEANING["session"])
+    return ""
+
+
+# Gaia2 (interactive.world gaia2; docs/DESIGN.md, *Gaia2*): the user's apps, Meta's ARE simulator, in place of a
+# container, and one agent alone with every app tool (but the apps' clock with interactive.apps_clock false). The task's
+# instruction.md (gaia2.tasks.INSTRUCTION) describes the apps and their clock; the request is message #1. The only
+# messages that ask for anything are the scenario's own: the request and the apps' notifications (no questions, status
+# checks or response timers); the clocks (cot_clock_note, cot_events_note, time_channel_note) may add the time, which
+# asks for nothing.
+GAIA2_INTERACTIVE = """\
+You are an autonomous agent working for a user in a session with them: you act in the user's apps through tools. \
+The user's request is in the first user message. The user does not answer questions. When the session ends, what \
+you did in the apps is checked against what the request needed, action by action, including when you did each one: \
+act at the times the request asks for.
+
+## Session
+The session lasts {minutes} minutes from the first message, then ends wherever you are. The apps' clock runs in \
+real time from the session's start, while you think too. Notifications from the apps (a new email or message, a \
+change to an order or a ride, ...) are delivered between your steps: a step is one response with its tool calls, \
+and anything that arrives during a step waits until all of its tools have finished.{note} When you have nothing \
+to do until {until}, call `wait`.
+
+## Tools
+{tools}
+"""
+GAIA2_APPS_LINE = ("- the apps' tools (`App__action`, such as `Emails__send_email` or `Calendar__add_calendar_event`): "
+                   "read and change the user's apps; each one's description says what it does.")
+# the apps' clock's sentence, only when the agent has it (interactive.apps_clock)
+GAIA2_APPS_CLOCK = " `SystemApp__get_current_time` gives the apps' current time."
+GAIA2_UNTIL = "a notification from the apps arrives"
+GAIA2_REPLIES = """
+## Replying to the user
+The user's request is message #1. The user reads only what you send with `reply(to, text)` (to: 1): your other \
+text and your tool calls stay hidden from them. A reply to the request is your message to the user in their apps, \
+and it is checked with the rest of your actions. Send one when the request needs it (to report or answer what it \
+asks for), and only then: not to acknowledge the request or to report progress.
+"""
+GAIA2_REQUEST = "Request #{id}: {text}"
+GAIA2_NOTE_LINE = " A note after each step shows the time used."  # not with interactive.session_time false
+NOTIFICATION_EVENT = "[{at} elapsed] Notification from the apps:\n{text}"
+# The hurry-up (interactive.hurry_when_due): a user message with no id, sent while the agent waits once an action of the
+# scenario's reference is due and not done (docs/DESIGN.md, *Hurry-up*)
+HURRY_UP = "Hurry up: do now whatever is due."
+
+
+def gaia2_interactive_prompt(cfg: ExperimentConfig) -> str:
+    """The agent's system prompt in a Gaia2 world: one agent alone with every app tool (but the apps' clock and its
+    sentence with ``interactive.apps_clock`` false), `wait` and `reply` (config checks the topology and the tools)."""
+    i = cfg.interactive
+    lines = [GAIA2_APPS_LINE + (GAIA2_APPS_CLOCK if i.apps_clock else ""), WAIT_LINE.format(until=GAIA2_UNTIL),
+             REPLY_LINE]
+    return GAIA2_INTERACTIVE.format(minutes=f"{i.wall_clock_sec / 60:g}", until=GAIA2_UNTIL,
+                                    note=GAIA2_NOTE_LINE if i.session_time else "",
+                                    tools="\n".join(lines)) + GAIA2_REPLIES
+
+
+def gaia2_request_text(msg_id: int, text: str) -> str:
+    """A Gaia2 session's one scheduled message: the request (#1, kind ``bug`` in the records)."""
+    return GAIA2_REQUEST.format(id=msg_id, text=text)

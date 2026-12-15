@@ -1,0 +1,28 @@
+# Gaia2's time split with no time at all from the harness (docs/DESIGN.md, *Gaia2*): gaia2_time_noclock's control,
+# single_noclock_baseline (no apps' clock, SystemApp__get_current_time), and also interactive.session_time false: no
+# step note ("[3:14 of 7:00 elapsed]"), no "[m:ss elapsed]" before the request or a notification, no seconds in a
+# wait's result ("[waited]"), and the prompt without its sentence about the note. The prompt still gives the session's
+# length (7 minutes), and the task and the apps' data keep the world's own dates.
+#   single_notime_baseline   neither the apps' clock nor the session's time
+#   single_notime_appsclock  no session time from the harness, but the apps' clock tool kept (the agent can still
+#                            ask the time)
+#   single_noclock_baseline  the same-batch control, gaia2_time_noclock's arm as it is (run it beside, budget allowing)
+# The contrast: single_notime_baseline against single_noclock_baseline (what the harness's session time adds when the
+# agent has no clock to call). 1 job of 156 sessions each:
+#   scripts/run_experiment.sh configs/sweeps/gaia2_time_notime.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml --only single_notime_baseline
+#   .venv/bin/subagents-bench gaia2-judge configs/sweeps/gaia2_time_notime.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml --judge-model configs/sail/judge.yaml
+# (and the same with --only single_notime_appsclock), then scripts/analyze.sh on the job. Run 2026-12-12 (baseline, at
+# 0a1efd6 + cae944c's change, uncommitted then) and 2026-12-15 (appsclock, at 8c84740); single_noclock_baseline was
+# not run (Prime budget). Judged success: single_notime_baseline 57/156 (36.5%), single_notime_appsclock 72/156
+# (46.2%). The table and chart: scripts/gaia2_time_figure.py; when the agent reads the clock: scripts/gaia2_clock_calls.py.
+extends: configs/sweeps/gaia2_time.yaml
+inherit_conditions: false
+name: gaia2_time_notime
+
+conditions:
+  single_notime_baseline:
+    interactive: {apps_clock: false, session_time: false}
+  single_noclock_baseline:
+    interactive: {apps_clock: false}
+  single_notime_appsclock:
+    interactive: {session_time: false}

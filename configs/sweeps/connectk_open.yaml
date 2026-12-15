@@ -1,0 +1,13 @@
+# The open Connect 5 task: any method in 40 minutes. The agent has PPO (train.py) and the online imitation tools
+# (imitation/), all of which run until stopped and take no time arguments; the grader loads the submitted model.py.
+# 15 rounds of the 4 time conditions.
+#   python -m subagents_bench.connectk.task tasks/connectk_open --image prime/jonathanliu/connectk-train:v2 --open
+#   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_open.yaml --jobs-at-once 60
+extends: configs/sweeps/connectk_imitate.yaml
+name: connectk_open
+dataset_path: tasks/connectk_open
+tasks: [connectk-open]
+overrides:
+  interactive:
+    connectk_handout: handout_open
+    wall_clock_sec: 2400

@@ -1,0 +1,27 @@
+# The hurry-up on Gaia2 (docs/DESIGN.md, *Hurry-up*): gaia2_time's sessions (the task alone, 7 minutes, one agent with
+# every app tool), and in one arm the harness hurries the agent while it waits, once an action the scenario's reference
+# times is due and not done:
+#   single_baseline   the same-batch control: the task alone
+#   single_wait_cap   the hurry-up: while the agent waits (the wait tool, or the wait after a reply without a tool
+#                     call), an action of the reference that is time-checked (due more than 1 s after what it reacts
+#                     to), due (its anchor + its reference delay, as Gaia2's judge times it) and not done yet ends the
+#                     wait, from 5 s to 20 s after it is due (its window closes at +25 s), and the harness sends
+#                     "Hurry up: do now whatever is due." as a user message (no id), once per action, never once the
+#                     agent has made as many writes of its tool in the turn as the reference has. An action whose
+#                     hurry may still come before the deadline keeps an untimed wait from ending the session idle.
+# A diagnostic that uses the reference's timing on purpose: how many of the actions the agent does late it does in
+# time once told that something is due, and what that does to the success rate. Each session's episode.json lists the
+# actions hurried (hurry_ups: when each was due, when hurried, and whether the agent then did it in its window); the
+# analysis puts their counts per session in gaia2.csv (n_hurry_messages, n_hurry_ups, n_hurry_followed). 2 jobs of 156
+# sessions:
+#   scripts/run_experiment.sh configs/sweeps/gaia2_time_timer.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+#   .venv/bin/subagents-bench gaia2-judge configs/sweeps/gaia2_time_timer.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+#   scripts/analyze.sh jobs/gaia2_time_timer-deepseek-v4.1-flash-1017
+extends: configs/sweeps/gaia2_time.yaml
+inherit_conditions: false
+name: gaia2_time_timer
+
+conditions:
+  single_baseline: {}
+  single_wait_cap:
+    interactive: {hurry_when_due: true}

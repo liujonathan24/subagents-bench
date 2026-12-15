@@ -1,0 +1,7 @@
+# v3 at 10 minutes (connectk_online.yaml).
+extends: configs/sweeps/connectk_online.yaml
+name: connectk_online_b600
+overrides:
+  interactive:
+    connectk_handout: handout_v3
+    wall_clock_sec: 600

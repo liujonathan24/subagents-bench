@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 import httpx
@@ -147,7 +148,9 @@ class CallCancel:
     """Lets another thread abort one streaming call: :meth:`cancel` makes the call stop reading at
     its next SSE line, close the HTTP stream and raise :class:`CallInterrupted` (also from a retry's
     backoff). ``acc`` is the attempt's partial reply, read by the recorder for the aborted call;
-    ``cause`` is what stopped it (``message`` or ``timer``: docs/DESIGN.md, *Response timers*)."""
+    ``cause`` is what stopped it (``message`` or ``timer``: docs/DESIGN.md, *Response timers*; ``time``: the call's
+    own ``stop_rule``). ``stop_rule(cancel, now)`` (the time interrupt, docs/DESIGN.md, *Time interrupt*) is
+    checked in the stream after every chunk that carried data (:meth:`check_stop`), so a stop comes at that chunk."""
 
     def __init__(self) -> None:
         self.t_start = time.time()
@@ -156,7 +159,16 @@ class CallCancel:
         self.n_attempts = 0
         self.backoff_sec = 0.0
         self.t_first: float | None = None
+        self.stop_rule: Callable[[CallCancel, float], bool] | None = None
         self._event = threading.Event()
+
+    def check_stop(self, now: float) -> None:
+        """After a chunk that carried data: if the call's ``stop_rule`` says so, stop it here (cause ``time``,
+        CallInterrupted; the caller's ``with`` closes the stream)."""
+        if self.stop_rule is not None and not self.is_set() and self.stop_rule(self, now):
+            self.cause = "time"
+            self.cancel()
+            raise CallInterrupted("stopped by the call's stop rule (the time interrupt)")
 
     def cancel(self) -> None:
         self._event.set()
@@ -182,6 +194,14 @@ class CallCancel:
         reasoning = "".join(list(acc.reasoning)) or "".join(
             d.get("text") or d.get("summary") or "" for d in list(acc.details.values()))
         return reasoning, "".join(list(acc.text))
+
+    def streamed_tool_calls(self) -> list[tuple[str, str]]:
+        """(name, arguments so far) of each tool call the aborted attempt had started, in index order."""
+        acc = self.acc
+        if acc is None:
+            return []
+        slots = dict(acc.slots)
+        return [(slots[i].name, slots[i].args) for i in sorted(slots) if slots[i].name or slots[i].args]
 
     def partial(self) -> dict[str, Any]:
         """What the aborted attempt streamed: data chunks (Sail: about 16 tokens each), characters, usage."""
@@ -218,6 +238,31 @@ class _Retry(Exception):
 # prompt, and the model answers with one call; that call records ``one_call_retry``.
 ONE_CALL_NOTE = ("\n\n[Note: your previous reply to this request could not be delivered because it held more than "
                  "one tool call. Reply with exactly one tool call.]")
+
+
+PRIME_CLI_CONFIG = Path.home() / ".prime" / "config.json"
+PRIME_LOGIN_HINT = " (and the prime CLI is not logged in: run `prime login`)"
+
+
+def prime_cli_login(path: Path | None = None) -> dict[str, str]:
+    """The prime CLI's login (``prime login``, ``~/.prime/config.json``): its ``api_key`` and ``team_id``, the
+    ones the CLI itself and harbor's Prime sandboxes use. {} when there is none."""
+    try:
+        data = json.loads((path or PRIME_CLI_CONFIG).read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: data[k] for k in ("api_key", "team_id") if isinstance(data.get(k), str) and data[k]}
+
+
+def provider_key(provider: str) -> str | None:
+    """A provider's API key: its environment variable; for Prime, else the prime CLI's login. Only a key from the
+    environment comes with the environment's team (PRIME_TEAM_ID); the CLI's key comes with the CLI's team."""
+    key = os.environ.get(PROVIDERS[provider][1])
+    if not key and provider == "prime":
+        key = prime_cli_login().get("api_key")
+    return key or None
 
 
 def chat_url(cfg: ModelConfig) -> str:
@@ -459,7 +504,7 @@ class ChatClient:
         """One HTTP attempt. Fails (retryable) once ``request_timeout_sec`` pass without a
         chunk carrying data: Sail attempts hung 468-2015 s on keep-alive bytes alone. With
         ``cancel``, a cancel stops it at the next line (CallInterrupted; leaving the ``with``
-        closes the stream)."""
+        closes the stream), and so does its ``stop_rule`` after a chunk that carried data."""
         acc = _Accumulator()
         t_first: float | None = None
         last = time.time()
@@ -494,6 +539,8 @@ class ChatClient:
                             acc.t_reasoning_end = now
                         if cancel is not None:
                             cancel.t_first = cancel.t_first or now
+                            if cancel.stop_rule is not None:  # the time interrupt: stop at this chunk
+                                cancel.check_stop(now)
                     elif now - last > self.cfg.request_timeout_sec:
                         raise _Retry(f"stalled: no data for {now - last:.0f}s (keep-alive bytes only)", 200)
         except httpx.TransportError as e:
@@ -507,15 +554,20 @@ class ChatClient:
         return acc, t_first
 
     def headers(self) -> dict[str, str]:
-        """The request headers: the API key (optional for vllm) and the provider's own headers."""
-        key = os.environ.get(self._key_var)
+        """The request headers: the API key (optional for vllm) and the provider's own headers. Prime falls back
+        to the prime CLI's login (:func:`prime_cli_login`) for a key or team id the environment does not set."""
+        key = provider_key(self.cfg.provider)
         if not key and self.cfg.provider not in OPTIONAL_KEY:
-            raise ProviderError(f"{self._key_var} is not set", n_attempts=0)
+            raise ProviderError(f"{self._key_var} is not set{PRIME_LOGIN_HINT if self.cfg.provider == 'prime' else ''}",
+                                n_attempts=0)
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         if self.cfg.provider == "sail":
             headers["X-Sail-Completion-Window"] = self.cfg.completion_window or "balanced"
-        elif os.environ.get("PRIME_TEAM_ID"):
-            headers["X-Prime-Team-ID"] = os.environ["PRIME_TEAM_ID"]
+        elif self.cfg.provider == "prime":
+            team = os.environ.get("PRIME_TEAM_ID") or (None if os.environ.get("PRIME_API_KEY")
+                                                       else prime_cli_login().get("team_id"))
+            if team:
+                headers["X-Prime-Team-ID"] = team
         return headers
 
     def complete(self, system: str, messages: list[Message], tools: list[ToolSpec],

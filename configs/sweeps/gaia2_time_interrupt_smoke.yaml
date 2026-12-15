@@ -1,0 +1,21 @@
+# A smoke of the time interrupt (docs/DESIGN.md, *Time interrupt*) at three X, to choose the X of gaia2_time_cot's
+# interrupt arm: every X seconds of session time the harness sends "[3:12 elapsed]" as a user message, which stops a
+# call still reasoning (its reasoning kept) or ends a wait. gaia2_time_smoke's two scenarios (universe_27_daamy9:
+# single-turn, six calendar invites over 4 minutes; universe_22_eb0ae3: two-turn). It checks that the stops keep the
+# reasoning and the model goes on from it, that waits end at the ticks and the session still ends idle, that nobody
+# answers the time (no `reply` to #1 more than the baseline's, no stamps in the apps' actions: n_arg_stamps), and it
+# counts per X the ticks, the stops, the waits ended, the extra calls and their cost (episode.json, calls.jsonl).
+#   scripts/run_experiment.sh configs/sweeps/gaia2_time_interrupt_smoke.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+extends: configs/sweeps/gaia2_time.yaml
+inherit_conditions: false
+name: gaia2_time_interrupt_smoke
+tasks: [gaia2-time__universe_27_daamy9, gaia2-time__universe_22_eb0ae3]
+harbor:
+  n_concurrent: 6
+conditions:
+  single_baseline_msg_session_every15:
+    interactive: {time_interrupt_every_sec: 15}
+  single_baseline_msg_session_every30:
+    interactive: {time_interrupt_every_sec: 30}
+  single_baseline_msg_session_every60:
+    interactive: {time_interrupt_every_sec: 60}

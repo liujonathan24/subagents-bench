@@ -1,0 +1,108 @@
+# Gaia2's time split (docs/DESIGN.md, *Gaia2*) as Gaia2 runs it: the task alone (L0), with no message of ours. Each
+# session is one scenario of Meta's ARE simulator run in real time in harbor's process (no container): the user's
+# apps (contacts, calendar, emails, two messaging apps, shopping, apartments, cabs, city, files) are the agent's
+# tools, the scenario's task is message #1, and its timed events that notify (new emails and messages, calendar
+# invites, cancellations, ...) are the apps' notifications, delivered like messages. The session sends nothing else
+# that asks for anything: no questions, status checks or response timers (gaia2_time_cot's clocks add the time, with
+# no id and nothing to answer). Gaia2's judge (ARE's GraphPerEventJudge) checks every action
+# against the scenario's reference: the same calls, ids and datetimes, each within its time window (-10/+25 s of the
+# reference's delay after what it reacts to), in a causal order.
+#   single_baseline   the task alone
+# One agent (topology single) with every app tool and no subagents, as Gaia2's own agent runs.
+# 7-minute sessions: Gaia2's own scenario duration (420 s; the split's last event is at 302 s); a session ends early
+# once nothing is left (no event of the scenario to come) and the agent waits.
+# 156 scenarios: the 160 less the 4 whose reference actions fail ARE's own judge (gaia2.tasks.ORACLE_FAILS): in each,
+# the reference's message to the user is logged in the same simulated second as, and ahead of, other actions of its
+# turn, which then fall into a turn the judge never reads. An agent that messages the user after those actions can
+# pass, but preflight's oracle cannot check them, so they are left out. 1 job of 156.
+#   scripts/get_gaia2.sh                        # the tasks and the Files app's data, next to the repository
+#   .venv/bin/subagents-bench preflight configs/sweeps/gaia2_time.yaml --oracle
+#   scripts/run_experiment.sh configs/sweeps/gaia2_time.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+#   .venv/bin/subagents-bench gaia2-judge configs/sweeps/gaia2_time.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+#   scripts/analyze.sh jobs/gaia2_time-deepseek-v4.1-flash-1017
+# The session writes the verdict of Gaia2's judge without its LLM checks (the reward). gaia2-judge adds the LLM
+# checks of the text the agent wrote with the judge below (the cheapest model on Sail's balanced tier; Gaia2's own
+# judge model is Llama-3.3-70B-Instruct) and makes that verdict the reward (docs/DESIGN.md, *Gaia2*). Only the judge
+# runs on Sail: the agent runs on the model given with --model (DeepSeek-V4.1-Flash on Prime).
+# The experiments on these sessions: gaia2_time_cot.yaml (the clocks: the event clock, the tool clock, the time
+# interrupt, and the baseline without the apps' clock), gaia2_time_timer.yaml (the hurry-up) and gaia2_time_noclock.yaml
+# (the clocks and the hurry-up without the apps' clock).
+name: gaia2_time
+judge: configs/sail/judge.yaml
+base: configs/sail/base.yaml
+dataset_path: ../gaia2-time/tasks
+tasks: [  # the 160 scenarios less the 4 whose reference actions fail ARE's own judge (gaia2.tasks.ORACLE_FAILS)
+  gaia2-time__universe_21_03ihmy, gaia2-time__universe_21_0obld3, gaia2-time__universe_21_30dro5,
+  gaia2-time__universe_21_60zi6g, gaia2-time__universe_21_97ym83, gaia2-time__universe_21_9rpukr,
+  gaia2-time__universe_21_avdcel, gaia2-time__universe_21_bdn1w8, gaia2-time__universe_21_gjw61a,
+  gaia2-time__universe_21_lwmt8g, gaia2-time__universe_21_pe5iyn, gaia2-time__universe_21_pvu9el,
+  gaia2-time__universe_21_rn7n68, gaia2-time__universe_21_rxo9gu, gaia2-time__universe_21_ti5ym5,
+  gaia2-time__universe_21_wezjyh, gaia2-time__universe_21_xtv9xb, gaia2-time__universe_21_xvc7uo,
+  gaia2-time__universe_21_ycoch2, gaia2-time__universe_21_yoh9br, gaia2-time__universe_21_zbui02,
+  gaia2-time__universe_22_2nhi03, gaia2-time__universe_22_450yc1, gaia2-time__universe_22_9pq84p,
+  gaia2-time__universe_22_bt12gw, gaia2-time__universe_22_bv95nt, gaia2-time__universe_22_dl1b7x,
+  gaia2-time__universe_22_eb0ae3, gaia2-time__universe_22_ehcf5x, gaia2-time__universe_22_ejtmve,
+  gaia2-time__universe_22_kpnkpu, gaia2-time__universe_22_ngxytm, gaia2-time__universe_22_p97oi2,
+  gaia2-time__universe_22_qprgwp, gaia2-time__universe_22_quo0qj, gaia2-time__universe_22_s077z1,
+  gaia2-time__universe_22_un2jvy, gaia2-time__universe_22_vhe87i, gaia2-time__universe_22_vq36vw,
+  gaia2-time__universe_22_vrhwip, gaia2-time__universe_22_xm8gji, gaia2-time__universe_22_z079yy,
+  gaia2-time__universe_22_zfdvhi, gaia2-time__universe_22_zipsyb, gaia2-time__universe_22_zll15x,
+  gaia2-time__universe_22_zw7kdw, gaia2-time__universe_23_2lzloa, gaia2-time__universe_23_2ue2n7,
+  gaia2-time__universe_23_6san8i, gaia2-time__universe_23_74qqus, gaia2-time__universe_23_7l97wv,
+  gaia2-time__universe_23_94q296, gaia2-time__universe_23_frcdzn, gaia2-time__universe_23_qjijva,
+  gaia2-time__universe_23_ugezwz, gaia2-time__universe_23_vh3j50, gaia2-time__universe_23_ydzn0w,
+  gaia2-time__universe_23_z2v3v2, gaia2-time__universe_24_3d4pbi, gaia2-time__universe_24_4y00nx,
+  gaia2-time__universe_24_8ynb4y, gaia2-time__universe_24_9hga5i, gaia2-time__universe_24_hunhu1,
+  gaia2-time__universe_24_isspw1, gaia2-time__universe_24_smjgk6, gaia2-time__universe_24_tnkyt7,
+  gaia2-time__universe_24_ui56cj, gaia2-time__universe_24_uw2ily, gaia2-time__universe_24_vigrm2,
+  gaia2-time__universe_24_zoz56f, gaia2-time__universe_25_6onsr2, gaia2-time__universe_25_8nlq93,
+  gaia2-time__universe_25_9r0sxr, gaia2-time__universe_25_ahm69t, gaia2-time__universe_25_h90t4w,
+  gaia2-time__universe_25_q6bpi4, gaia2-time__universe_25_suzn8q, gaia2-time__universe_25_wyzxe2,
+  gaia2-time__universe_25_ymrhwk, gaia2-time__universe_26_35z00o, gaia2-time__universe_26_40w23t,
+  gaia2-time__universe_26_4qq2y5, gaia2-time__universe_26_6ko4br, gaia2-time__universe_26_7wzlha,
+  gaia2-time__universe_26_9gsqs1, gaia2-time__universe_26_aw29y9, gaia2-time__universe_26_bgqrof,
+  gaia2-time__universe_26_cm6u5c, gaia2-time__universe_26_gxjs4q, gaia2-time__universe_26_jhth5j,
+  gaia2-time__universe_26_mqj9au, gaia2-time__universe_26_niwe5p, gaia2-time__universe_26_orl4ks,
+  gaia2-time__universe_26_pfot2q, gaia2-time__universe_26_plp6fz, gaia2-time__universe_26_su459e,
+  gaia2-time__universe_26_vexfkq, gaia2-time__universe_26_wnyxut, gaia2-time__universe_26_x20hj5,
+  gaia2-time__universe_26_zrr64p, gaia2-time__universe_27_16f4s4, gaia2-time__universe_27_1ks3dl,
+  gaia2-time__universe_27_2liozs, gaia2-time__universe_27_39fm69, gaia2-time__universe_27_44qurs,
+  gaia2-time__universe_27_8jnnic, gaia2-time__universe_27_9avq11, gaia2-time__universe_27_ac0ve5,
+  gaia2-time__universe_27_cm9m95, gaia2-time__universe_27_daamy9, gaia2-time__universe_27_drtm9y,
+  gaia2-time__universe_27_fcbx0i, gaia2-time__universe_27_g2458i, gaia2-time__universe_27_ikcimu,
+  gaia2-time__universe_27_jd5or9, gaia2-time__universe_27_mhdfv6, gaia2-time__universe_27_rhr2yy,
+  gaia2-time__universe_27_rp2q6b, gaia2-time__universe_27_tubx80, gaia2-time__universe_27_x7bjyw,
+  gaia2-time__universe_27_zypghn, gaia2-time__universe_28_04jord, gaia2-time__universe_28_4agi9n,
+  gaia2-time__universe_28_ev6kjl, gaia2-time__universe_28_j3y4yc, gaia2-time__universe_28_k31e8j,
+  gaia2-time__universe_28_mlg19f, gaia2-time__universe_28_nt4j7v, gaia2-time__universe_28_swefdy,
+  gaia2-time__universe_28_vgf42p, gaia2-time__universe_28_x4yjjc, gaia2-time__universe_29_4cn3h4,
+  gaia2-time__universe_29_71j6lf, gaia2-time__universe_29_a2e3ox, gaia2-time__universe_29_dp3q6c,
+  gaia2-time__universe_29_ivo8et, gaia2-time__universe_29_n9ewlm, gaia2-time__universe_29_tf35kd,
+  gaia2-time__universe_29_tnxtee, gaia2-time__universe_29_tpx0iz, gaia2-time__universe_29_wupkjw,
+  gaia2-time__universe_29_z85cjp, gaia2-time__universe_30_1s5rso, gaia2-time__universe_30_1xypix,
+  gaia2-time__universe_30_2o57pu, gaia2-time__universe_30_68r6vs, gaia2-time__universe_30_7mb4ye,
+  gaia2-time__universe_30_83t5wo, gaia2-time__universe_30_a3qrtn, gaia2-time__universe_30_bvujxy,
+  gaia2-time__universe_30_erta5d, gaia2-time__universe_30_h1s2pr, gaia2-time__universe_30_hl1yqd,
+  gaia2-time__universe_30_hmpfct, gaia2-time__universe_30_l29q18, gaia2-time__universe_30_vd0bz3]
+rounds: 1
+order_seed: 0
+
+overrides:
+  topology: single                   # one agent alone, every app tool
+  interactive:
+    world: gaia2
+    notifications: medium            # ARE's verbosity: Gaia2's default (new emails, messages, invites by others, ...)
+    wall_clock_sec: 420
+    end_when_idle: true
+    max_context_chars: 400000
+    replies: true                    # `reply` to #1 is the agent's message to Gaia2's user
+  budget:
+    orchestrator_steps: 2000         # a safety cap only: the deadline ends the session
+
+harbor:
+  environment: gaia2
+  n_concurrent: 8                    # sessions at once, all in harbor's process
+  agent_timeout_multiplier: 1.0      # the tasks' 1800 s: far past a 420 s session
+
+conditions:
+  single_baseline: {}                # the task alone

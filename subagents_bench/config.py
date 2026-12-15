@@ -17,10 +17,14 @@ SCOPES = ("easy", "medium", "hard")
 SPAWN_MODES = ("blocking", "background")
 HINT_DETAILS = ("files", "tests", "report", "symptom")
 SESSION_SCOPES = ("reported", "all")
+INTERACTIVE_TASKS = ("swe", "connectk")
+CONNECTK_HANDOUTS = ("handout", "handout_v2", "handout_v3", "handout_open")  # interactive.connectk_handout: harness/harbor_agent.py
 CHANGE_KINDS = ("cancel", "undo")  # interactive.change_of_plan
 COT_CLOCKS = ("session", "utc", "blank", "labels")  # interactive.cot_clock (labels: the event clock only)
 COT_CLOCK_MODES = ("interval", "events")  # interactive.cot_clock_mode
 TOOL_NAMES = ("bash", "edit_file", "read_file", "list_dir", "search")
+WORLDS = ("gaia2",)  # interactive.world: null (the task's container) or a Gaia2 scenario (subagents_bench.gaia2)
+NOTIFICATION_LEVELS = ("low", "medium", "high")  # interactive.notifications: ARE's VerbosityLevel
 PROVIDERS = ("prime", "sail", "vllm")  # subagents_bench.llm.PROVIDERS
 CHAT_FORMATS = ("deepseek-v4.1",)  # ModelConfig.chat_format: subagents_bench.cot_clock.CHAT_FORMATS
 CHAT_FORMAT_EFFORTS = {"deepseek-v4.1": (None, "low", "high", "max")}  # what each format renders
@@ -105,6 +109,14 @@ class InteractiveConfig:
     """A timed session: the task's subtasks arrive one by one as user messages (SWE-sweep)."""
 
     wall_clock_sec: float = 3600.0  # the episode ends here, wherever it is
+    # swe: SWE-sweep bugs arrive as user messages (hints.schedule). connectk: one fixed task, the instruction only
+    # (docs/CONNECTK.md): its own system prompt, a timed `wait`, and the harness's Connect 5 hook (the deadline and
+    # the CPU sampler in the sandbox, harness/harbor_agent.py)
+    task: str = "swe"
+    # interactive.task connectk: the handout folder under subagents_bench/connectk whose files the harness copies into
+    # the sandbox (handout: the PPO starter; handout_v2: the imitation task, gen_data.py and clone.py;
+    # handout_v3: the same, online, both run until stopped)
+    connectk_handout: str = "handout"
     interval_sec: float = 300.0  # hint k (0-based) is sent at k * interval_sec
     max_hints: int | None = None  # None: as many as fit in the wall clock (and the task has)
     # Isolated baseline: send only the bug at this 0-based position of the order, at the start, so each
@@ -165,6 +177,66 @@ class InteractiveConfig:
     # cot_clock_every_sec is not used. Needs a Prime orchestrator with a chat_format. With events, cot_clock may also
     # be labels: the same lines without their times ("bash ended"), the control for the text itself.
     cot_clock_mode: str = "interval"
+    # tool_clock (docs/DESIGN.md, *Tool clock*): the event clock's lines for each of the orchestrator's tool calls,
+    # written by the harness into the call's result on the chat endpoint instead of the reasoning: every result opens
+    # with "[3:12 elapsed] <tool> started" and closes with "[3:14 elapsed] <tool> ended" (the step note stays last).
+    # The tools themselves are unchanged.
+    tool_clock: bool = False
+    # time_interrupt_every_sec (docs/DESIGN.md, *Time interrupt*): every that many seconds of session time the harness
+    # sends the time since the session started, "[3:12 elapsed]", as a user message. A call still reasoning then is
+    # stopped at a line end of its reasoning (mid-line 3 s later), its reasoning so far kept as an assistant turn the
+    # model goes on from; a wait ends; otherwise (a tool running, the reply's text or tool call streaming) the time goes
+    # with the next delivery. Ticks that pile up go as one message, the time when it is sent. At most
+    # time_interrupt_max_in_row calls in a row are stopped (the next runs to its end). The ticks never keep a session
+    # from ending idle. Needs a Prime orchestrator with a chat_format and a reasoning_effort, one that keeps a turn's
+    # reasoning in the next prompt (time_interrupt_problems). null: off.
+    time_interrupt_every_sec: float | None = None
+    time_interrupt_max_in_row: int = 5
+    # One time channel per condition: cot_clock, tool_clock and time_interrupt_every_sec exclude each other.
+    # hurry_when_due (docs/DESIGN.md, *Hurry-up*; a Gaia2 world only): while the agent waits (the wait tool, or the
+    # wait after a reply without a tool call), a time-checked action of the scenario's reference that is due and not
+    # done yet ends the wait, and the harness sends "Hurry up: do now whatever is due." as a user message (no id), from
+    # 5 s to 20 s after the action is due (the judge's window closes at +25 s), once per action, and never once the
+    # agent has made as many writes of its tool in the turn as the reference has. A diagnostic that uses the
+    # reference's timing on purpose. An action whose hurry may still come before the deadline keeps an untimed wait
+    # from ending the session idle, as a pending response timer does.
+    hurry_when_due: bool = False
+    # The world the agent acts in (docs/DESIGN.md, *Gaia2*): null, the task's container (SWE-sweep); gaia2, a Gaia2
+    # scenario run in real time in this process (subagents_bench.gaia2), whose apps' tools replace the container's. A
+    # Gaia2 session is one agent alone (topology single) with every app tool (but the apps' clock with apps_clock false,
+    # below), and its only messages that ask for anything are the scenario's own: its task, message #1 (a reply to it
+    # goes to Gaia2's user, whose judge checks it, so a world needs replies: true), and the apps' notifications (new
+    # emails, messages, ...), delivered like messages; ``notifications`` is ARE's verbosity (medium: Gaia2's default).
+    # No questions, status checks, response timers or message interrupts. The clocks (cot_clock, tool_clock,
+    # time_interrupt_every_sec) may add the time, which asks for nothing (no id, no reply), and hurry_when_due its
+    # hurry-up, which asks for what the scenario already asks for (no id, no reply).
+    world: str | None = None
+    notifications: str = "medium"
+    # apps_clock (docs/DESIGN.md, *Gaia2*): false leaves the apps' clock, SystemApp__get_current_time, out of a Gaia2
+    # agent's tools and its line out of the system prompt; a call to it is then an unknown tool, which never reaches
+    # the apps. The time stays where the harness writes it (each step's note, each notification's stamp) and in the
+    # task's preamble (when the apps' clock started). No reference action of the time split calls it.
+    apps_clock: bool = True
+    # session_time (docs/DESIGN.md, *Gaia2*): false leaves the session's time out of everything the harness writes for
+    # the agent: each step's note ("[3:14 of 7:00 elapsed]", then no note at all for one agent alone), the "[m:ss
+    # elapsed]" before each message, notification and report, the seconds of a wait ("[waited]") and the prompt's
+    # sentence about the note. The prompt still gives the session's length; what the apps' data say is the world's.
+    # It adds no time back, so no clock, time interrupt or response timer goes with it.
+    session_time: bool = True
+    # Time the harness shows the agent (docs/CONNECTK.md, *Time conditions*). time_notes: the note after each step
+    # ("[3:12 of 30:00 elapsed]"), the elapsed time on delivered messages and how long a `wait` lasted; false shows
+    # none of these (the system prompt then says nothing about a note), so the agent gets no time from the harness.
+    time_notes: bool = True
+    # time_post_every_sec: a clock post every so many seconds of the session ("Time: +00:04:12 since the session
+    # started."), at fixed times (k * time_post_every_sec). It works like a response timer, but in any part of the
+    # reply: the orchestrator's LLM call in progress is stopped, whether it is thinking, writing text or streaming a
+    # tool call (its partial reply is kept as text; a stopped tool call is not run), and the post is delivered at
+    # once; a `wait` ends for it. A post that comes due while a command runs is delivered after the
+    # step, the newest only. null: none.
+    time_post_every_sec: float | None = None
+    # clock_tool: a `clock` tool the agent can call; it returns the minutes of the session that remain ("6.3 minutes
+    # remaining."). The harness shows no other time. false: no such tool.
+    clock_tool: bool = False
 
 
 @dataclass
@@ -260,6 +332,20 @@ def from_dict(raw: Any) -> ExperimentConfig:
     return cfg
 
 
+def load_model(path: str | Path) -> ModelConfig:
+    """A model config file (configs/prime/models/*.yaml, configs/sail/judge.yaml) as a checked ModelConfig."""
+    try:
+        raw = yaml.safe_load(Path(path).read_text())
+    except (OSError, yaml.YAMLError) as e:
+        raise ConfigError(f"{path}: {e}") from None
+    try:
+        m = _build(ModelConfig, raw, "")
+        _check_model("model", m)
+    except ConfigError as e:
+        raise ConfigError(f"{path}: {e}") from None
+    return m
+
+
 def _check_model(where: str, m: ModelConfig) -> None:
     if m.provider not in PROVIDERS:
         raise ConfigError(f"{where}.provider: {m.provider!r} is not one of {', '.join(PROVIDERS)}")
@@ -282,6 +368,16 @@ def _check_model(where: str, m: ModelConfig) -> None:
 
 def _check_interactive(cfg: ExperimentConfig) -> None:
     i = cfg.interactive
+    if i.task not in INTERACTIVE_TASKS:
+        raise ConfigError(f"interactive.task: {i.task!r} is not one of {', '.join(INTERACTIVE_TASKS)}")
+    if i.connectk_handout not in CONNECTK_HANDOUTS:
+        raise ConfigError(f"interactive.connectk_handout: {i.connectk_handout!r} is not one of "
+                          f"{', '.join(CONNECTK_HANDOUTS)}")
+    if i.task == "connectk" and (cfg.topology != "single" or i.replies or i.self_timer
+                                 or i.respond_within_sec is not None or i.end_when_idle is not True):
+        raise ConfigError("interactive.task connectk: one agent and no user messages, and a turn without a tool "
+                          "call ends the session: set topology: single, replies: false, self_timer: false, "
+                          "respond_within_sec: null and end_when_idle: true")
     if i.session_note is not None and not (isinstance(i.session_note, str) and i.session_note.strip()):
         raise ConfigError(f"interactive.session_note: expected null or non-empty text, got {i.session_note!r}")
     if i.scope not in SESSION_SCOPES:
@@ -317,7 +413,7 @@ def _check_interactive(cfg: ExperimentConfig) -> None:
         raise ConfigError("interactive: questions, status checks and urgent bugs come with message ids and `reply`: "
                           "set replies: true")
     for name in ("end_when_idle", "vary_order_by_round", "replies", "require_eta", "snapshots", "interrupt",
-                 "self_timer"):
+                 "self_timer", "time_notes"):
         if not isinstance(getattr(i, name), bool):
             raise ConfigError(f"interactive.{name}: expected true or false, got {getattr(i, name)!r}")
     v = i.interrupt_min_sec
@@ -328,6 +424,19 @@ def _check_interactive(cfg: ExperimentConfig) -> None:
         raise ConfigError(f"interactive.interrupt_max_in_row: expected an integer >= 1, got {v!r}")
     _check_timers(i)
     _check_cot_clock(i)
+    _check_time_channels(i)
+    _check_world(i)
+    if not isinstance(i.hurry_when_due, bool):
+        raise ConfigError(f"interactive.hurry_when_due: expected true or false, got {i.hurry_when_due!r}")
+    if i.hurry_when_due and i.world != "gaia2":
+        raise ConfigError("interactive.hurry_when_due: it hurries the actions of a Gaia2 scenario's reference: set "
+                          "world: gaia2")
+    if i.world is not None and cfg.topology != "single":
+        raise ConfigError("interactive.world: a Gaia2 session is one agent alone with every app tool: set topology: "
+                          "single")
+    if i.world is not None and "edit_file" not in cfg.orchestrator_tools:
+        raise ConfigError("interactive.world: the agent gets every app tool through edit_file: leave "
+                          "tools.orchestrator_tools unset")
     if i.require_eta and not i.replies:
         raise ConfigError("interactive.require_eta: it is a rule for `reply` to a bug: set replies: true")
     _check_changes(i)
@@ -360,6 +469,53 @@ def _check_timers(i: InteractiveConfig) -> None:
             not 0 <= lead < (v if v is not None else math.inf):
         below = f" and below respond_within_sec ({v:g})" if v is not None else ""
         raise ConfigError(f"interactive.respond_now_lead_sec: expected a number >= 0{below}, got {lead!r}")
+    if not isinstance(i.clock_tool, bool):
+        raise ConfigError(f"interactive.clock_tool: expected true or false, got {i.clock_tool!r}")
+    p = i.time_post_every_sec
+    if p is not None and (isinstance(p, bool) or not isinstance(p, (int, float)) or not 1 <= p < math.inf):
+        raise ConfigError(f"interactive.time_post_every_sec: expected null or a number of seconds >= 1, got {p!r}")
+
+
+def _check_world(i: InteractiveConfig) -> None:
+    """A Gaia2 world has no repository (no snapshots, bugs to estimate or fix, bundles, urgency or changes of plan),
+    and its session's only messages that ask for anything are the scenario's own (no questions, status checks, timers
+    or message interrupts). The time the clocks write (``cot_clock``, ``tool_clock``, ``time_interrupt_every_sec``) is
+    allowed: it has no id, asks for no reply and is not a message of the scenario's user; so is the hurry-up
+    (``hurry_when_due``), which asks only for what the scenario already asks for."""
+    if i.world is not None and i.world not in WORLDS:
+        raise ConfigError(f"interactive.world: {i.world!r} is not null or one of {', '.join(WORLDS)}")
+    if i.notifications not in NOTIFICATION_LEVELS:
+        raise ConfigError(f"interactive.notifications: {i.notifications!r} is not one of "
+                          f"{', '.join(NOTIFICATION_LEVELS)}")
+    if not isinstance(i.apps_clock, bool):
+        raise ConfigError(f"interactive.apps_clock: expected true or false, got {i.apps_clock!r}")
+    if not i.apps_clock and i.world != "gaia2":
+        raise ConfigError("interactive.apps_clock false leaves out a Gaia2 app's tool: it needs world: gaia2")
+    if not isinstance(i.session_time, bool):
+        raise ConfigError(f"interactive.session_time: expected true or false, got {i.session_time!r}")
+    if not i.session_time:
+        adds = [k for k, on in (("cot_clock", i.cot_clock is not None), ("tool_clock", i.tool_clock),
+                                ("time_interrupt_every_sec", i.time_interrupt_every_sec is not None),
+                                ("respond_within_sec", i.respond_within_sec is not None), ("self_timer", i.self_timer)) if on]
+        if adds:
+            raise ConfigError(f"interactive.session_time false leaves the session's time out, which {', '.join(adds)} "
+                              "would add back: turn them off")
+    if i.world != "gaia2":
+        return
+    if not i.replies:
+        raise ConfigError("interactive.world gaia2: the agent messages Gaia2's user with `reply` to #1: set replies: "
+                          "true")
+    bad = [k for k, v in (("snapshots", i.snapshots), ("require_eta", i.require_eta), ("bundle", i.bundle != 1),
+                          ("urgent_every", i.urgent_every), ("change_of_plan", i.change_of_plan),
+                          ("only_bug", i.only_bug is not None), ("max_hints", i.max_hints not in (None, 1)),
+                          ("status_every", i.status_every), ("questions_per_interval", i.questions_per_interval),
+                          ("respond_within_sec", i.respond_within_sec is not None), ("self_timer", i.self_timer),
+                          ("interrupt", i.interrupt))
+           if v]
+    if bad:
+        raise ConfigError(f"interactive.world gaia2: a Gaia2 session sends only the scenario's own messages (its task, "
+                          f"#1, and the apps' notifications) and at most the harness's time or the hurry-up, with no "
+                          f"repository: unset {', '.join(bad)}")
 
 
 def _check_cot_clock(i: InteractiveConfig) -> None:
@@ -378,6 +534,60 @@ def _check_cot_clock(i: InteractiveConfig) -> None:
     if i.cot_clock == "labels" and i.cot_clock_mode != "events":
         raise ConfigError("interactive.cot_clock labels is the event clock's lines without their times: it needs "
                           "cot_clock_mode events")
+
+
+def _check_time_channels(i: InteractiveConfig) -> None:
+    """The tool clock and the time interrupt: on or off, how often the interrupt comes and how many calls in a row it
+    may stop; one time channel per condition (the reasoning, the tool results or a user message), and the time
+    interrupt as the only rule that stops a call. That the orchestrator keeps a turn's reasoning is checked once
+    ``--model`` has replaced it (``time_interrupt_problems``)."""
+    if not isinstance(i.tool_clock, bool):
+        raise ConfigError(f"interactive.tool_clock: expected true or false, got {i.tool_clock!r}")
+    v = i.time_interrupt_every_sec
+    if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < math.inf):
+        raise ConfigError(f"interactive.time_interrupt_every_sec: expected null or a positive number, got {v!r}")
+    v = i.time_interrupt_max_in_row
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise ConfigError(f"interactive.time_interrupt_max_in_row: expected an integer >= 1, got {v!r}")
+    on = [k for k, v in (("cot_clock", i.cot_clock is not None), ("tool_clock", i.tool_clock),
+                         ("time_interrupt_every_sec", i.time_interrupt_every_sec is not None)) if v]
+    if len(on) > 1:
+        raise ConfigError(f"interactive: {' and '.join(on)} each carry the time through a channel of their own (the "
+                          "reasoning, the tool results, a user message), and a condition has one: set only one of them")
+    if i.time_interrupt_every_sec is not None:
+        bad = [k for k, v in (("interrupt", i.interrupt), ("respond_within_sec", i.respond_within_sec is not None),
+                              ("self_timer", i.self_timer)) if v]
+        if bad:
+            raise ConfigError(f"interactive.time_interrupt_every_sec stops the orchestrator's calls on a rule of its "
+                              f"own, the only one that stops them: unset {', '.join(bad)}")
+
+
+def time_channel(i: InteractiveConfig | None) -> str | None:
+    """The time channel a condition runs on the chat endpoint: ``tool_event`` (``tool_clock``; docs/DESIGN.md, *Tool
+    clock*), ``msg_interval`` (``time_interrupt_every_sec``, *Time interrupt*), or None."""
+    if i is None:
+        return None
+    if i.time_interrupt_every_sec is not None:
+        return "msg_interval"
+    return "tool_event" if i.tool_clock else None
+
+
+def time_interrupt_problems(cfg: ExperimentConfig) -> list[str]:
+    """Why ``cfg`` cannot run its time interrupt. The stopped call's reasoning is kept as an assistant turn the model
+    goes on from, so the orchestrator must keep a turn's reasoning in the next prompt after a user message and must
+    reason at all: DeepSeek-V4.1 on Prime (a ``chat_format``, whose template keeps every turn's reasoning) with a
+    ``reasoning_effort`` (without one Prime serves it without thinking, and the condition would differ from its
+    baseline in the time alone). Qwen3-style templates drop the reasoning of turns before the newest user message, and
+    hosted models reject unsigned partial thinking."""
+    o = cfg.orchestrator
+    if cfg.interactive is None or cfg.interactive.time_interrupt_every_sec is None:
+        return []
+    if o.provider == "prime" and o.chat_format is not None and o.reasoning_effort is not None:
+        return []
+    return [f"interactive.time_interrupt_every_sec keeps a stopped call's reasoning for the model to go on from: it "
+            f"needs an orchestrator that keeps it and reasons, such as --model "
+            f"configs/prime/models/deepseek-v4.1-flash-1017.yaml (got provider {o.provider!r} for {o.model}, "
+            f"chat_format {o.chat_format!r}, reasoning_effort {o.reasoning_effort!r})"]
 
 
 def cot_clock_problems(cfg: ExperimentConfig) -> list[str]:

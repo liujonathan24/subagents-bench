@@ -27,6 +27,7 @@ about subagents (the subagents are the same model, with every tool):
 | `single_bug<k>` (isolated baseline) | all five, no subagents | one bug per fresh session |
 
 To reproduce the final study, see [Final study](#final-study-issue-23).
+To run the Connect 5 time study, see [Connect 5 time study](#connect-5-time-study).
 
 ## Setup
 
@@ -114,6 +115,119 @@ and setting; a bug never replied to counts as never), `bugs_fixed`, `eta`
 (estimate against the real time to fix), `response_cdf`, `orchestrator_time`
 (share of the session in model calls, own tools, or waiting) and
 `question_vs_bug` (L2).
+
+## Connect 5 time study
+
+An agent gets a fixed wall-clock budget in a Prime CPU sandbox. In that time it must train a Connect 5 player and
+submit it. A panel of held-out bots then plays the player it submitted, and the score is the reward. The study asks
+one question. Does the time that the harness shows the agent change how well it uses the budget? The full design and
+the results are in [`docs/CONNECTK.md`](docs/CONNECTK.md).
+
+Every sweep runs the same 4 conditions. The model is DeepSeek V4.1 Flash on Prime Inference in every sweep.
+
+| Condition | What the agent sees |
+|---|---|
+| `base` | No time. The session still ends at the deadline. |
+| `events` | Each call's reasoning starts with one line for each tool call that started or ended since the last call, with its time since the start. |
+| `posts` | Every 15 s the harness stops the model and posts the time since the start. |
+| `clock` | A `clock` tool that gives the minutes that remain. No other time. |
+
+There are four tasks. All four use the same image and the same grader panel.
+
+| Task | What the agent does | Task flag | Sweeps in `configs/sweeps/` | Budgets |
+|---|---|---|---|---|
+| v1, `connectk-train` | Tunes and runs a PPO trainer | none | `connectk_time`, `connectk_time_budget`, `connectk_time_clock`, `connectk_time_long` | 5, 10, 20, 40, 60 min |
+| v2, `connectk-imitate` | Writes bots, makes winners-only games (`gen_data.py`), then imitation learning (`clone.py`) | `--imitation` | `connectk_imitate`, `connectk_imitate_b600` | 10, 20 min |
+| v3, `connectk-online` | The v2 tools, but they run until stopped and the agent steers them while they run | `--online` | `connectk_online`, `connectk_online_b600` | 10, 20 min |
+| open, `connectk-open` | Any method: PPO or the v3 tools. The grader loads the submitted `model.py` | `--open` | `connectk_open` | 40 min |
+
+### Setup
+
+1. Run `scripts/setup.sh` (see [Setup](#setup)). It installs the `prime` extra that harbor needs to run tasks on Prime.
+2. Log in to the Prime CLI with `prime login`. The model calls and the sandboxes both use this login. A
+   `PRIME_API_KEY` in `.env` is not necessary. If it is set, it takes priority.
+3. Get the game. `scripts/get_connectk.sh` clones [connect-k](https://github.com/liujonathan24/connect-k) at the
+   pinned commit into `.cache/connect-k`. The repository is private, so you need read access to it.
+4. Write the four tasks. The generated folders hold a copy of the private connect-k code, so git ignores `tasks/`.
+
+```bash
+IMAGE=prime/jonathanliu/connectk-train:v2
+.venv/bin/python -m subagents_bench.connectk.task tasks/connectk          --image $IMAGE
+.venv/bin/python -m subagents_bench.connectk.task tasks/connectk_imitate  --image $IMAGE --imitation
+.venv/bin/python -m subagents_bench.connectk.task tasks/connectk_online   --image $IMAGE --online
+.venv/bin/python -m subagents_bench.connectk.task tasks/connectk_open     --image $IMAGE --open
+```
+
+The image `prime/jonathanliu/connectk-train:v2` is private to our Prime team. Outside the team, push your own image
+from the build context that the first command writes, and set `IMAGE` to the name that `prime images list` shows:
+
+```bash
+prime images push connectk-train:v2 --context tasks/connectk/connectk-train/environment
+```
+
+At the start of each session the harness copies the handout files (`subagents_bench/connectk/handout*/`) over the
+copies in the image. Thus a change to the handout needs no new image.
+
+### Run
+
+Run the smoke sweep first. It runs 2 sessions of 3 minutes and checks the deadline, the posts, the event lines and
+the grader.
+
+```bash
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_smoke.yaml --jobs-at-once 2
+```
+
+Then run the sweeps. Each spec sets 15 rounds. `--rounds 1,2,3,4,5` runs only some rounds.
+
+```bash
+# v1, PPO: 5, 10, 20, 40 and 60 minutes
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time.yaml --jobs-at-once 15
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_budget.yaml --jobs-at-once 15
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_clock.yaml --jobs-at-once 15
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_time_long.yaml --jobs-at-once 15
+# v2, imitation: 20 and 10 minutes
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_imitate.yaml --jobs-at-once 15
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_imitate_b600.yaml --jobs-at-once 15
+# v3, online imitation: 20 and 10 minutes
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_online.yaml --jobs-at-once 60
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_online_b600.yaml --jobs-at-once 60
+# open: any method, 40 minutes
+SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_open.yaml --jobs-at-once 60
+```
+
+- Each sweep writes `jobs/<sweep name>/`. A sweep can resume. Run the same command again after a stop.
+- The agent loop runs on the machine that starts the sweep, so keep it awake and online. On macOS the script runs
+  under `caffeinate`.
+- `connectk_time_long_a.yaml` and `connectk_time_long_b.yaml` are the long sweep in their own jobs folders. Use them
+  to run rounds 6 to 10 and 11 to 15 at the same time as the first.
+- Many sessions at once add CPU steal in the sandboxes. Each session records its CPU in `verifier/cpu.log`, and
+  `steal_sessions.py` (below) gives the steal of each session.
+
+### Analysis
+
+```bash
+# v1: figures and sessions.csv over all budgets, then the table and the tests
+.venv/bin/python -m subagents_bench.connectk.plots --jobs jobs/connectk_time jobs/connectk_time_budget \
+  jobs/connectk_time_clock jobs/connectk_time_long jobs/connectk_time_long_a jobs/connectk_time_long_b \
+  --search data/connectk/oracle_search --out figures/connectk_time --budget 10
+.venv/bin/python scripts/connectk_analysis/v1_analysis.py analysis/connectk_v1 jobs/connectk_time jobs/connectk_time_budget \
+  jobs/connectk_time_clock jobs/connectk_time_long jobs/connectk_time_long_a jobs/connectk_time_long_b
+# v2 and v3: score, budget use and work by condition (v2_sessions.csv), then the figures
+.venv/bin/python scripts/connectk_analysis/v2_analysis.py jobs/connectk_imitate analysis/connectk_v2
+.venv/bin/python scripts/connectk_analysis/v2_analysis.py jobs/connectk_online analysis/connectk_v3
+.venv/bin/python scripts/connectk_analysis/v2_figs.py analysis/connectk_v2
+# v2 against v3: data made and used over time
+.venv/bin/python scripts/connectk_analysis/data_use.py analysis/connectk_data v2_10=jobs/connectk_imitate_b600 \
+  v2_20=jobs/connectk_imitate v3_10=jobs/connectk_online_b600 v3_20=jobs/connectk_online
+.venv/bin/python scripts/connectk_analysis/data_use_figs.py analysis/connectk_data
+# CPU steal of each session
+.venv/bin/python scripts/connectk_analysis/steal_sessions.py jobs/connectk_imitate > steal.csv
+```
+
+`data/connectk/` holds the results of our runs: `time_sweep/` (v1), `imitate_sweep/` (v2), `online_sweep/` (v3),
+the runs with no agent (`oracle_search/`, `panel_baseline/`, `pilot_cores/`) and the bot calibration. To run
+training with no agent, as a floor and an oracle, use `scripts/connectk_oracle_search.sh` and
+`scripts/connectk_bench.sh`.
 
 ## Earlier study: orchestrator and subagents on Terminal-Bench
 
@@ -816,6 +930,18 @@ mkdir -p jobs/swe_interactive_cot_events/hints && cp data/questions/*.questions.
 scripts/run_experiment.sh configs/sweeps/swe_interactive_cot_events.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml --jobs-at-once 15
 ```
 
+The tool clock (`interactive.tool_clock: true`; docs/DESIGN.md, *Tool clock*)
+writes the event clock's lines for each tool call into the call's result on the
+chat endpoint, where the baseline runs, instead of the reasoning: the result
+opens with "[3:10 elapsed] <tool> started" and closes with "[3:12 elapsed]
+<tool> ended". The harness writes them; the tools are unchanged.
+`gaia2_time_cot.yaml` runs it next to the event clock. The time interrupt
+(`interactive.time_interrupt_every_sec: X`; docs/DESIGN.md, *Time interrupt*)
+sends "[3:12 elapsed]" as a user message every X seconds of session time: a
+call still reasoning is stopped at a line end and its reasoning kept, and a
+wait ends. `gaia2_time_interrupt_smoke.yaml` runs it at X = 15, 30 and 60 s,
+and `gaia2_time_cot.yaml` at 15 s.
+
 ### Models: the same sweeps on Prime Inference
 
 The DeepSeek runs used Sail, which serves few of the models issue #23 compares;
@@ -852,6 +978,57 @@ scripts/run_experiment.sh configs/sweeps/swe_interactive_levels.yaml --model con
   --only single_baseline manager_background_baseline background_hinted_baseline --jobs-at-once 3
 scripts/analyze.sh jobs/swe_interactive_levels-claude-opus-5.5
 ```
+
+## Gaia2: the time split
+
+The same sessions on Gaia2's `time` split (160 scenarios of Meta's ARE
+simulator) in place of SWE-sweep's bugs (docs/DESIGN.md, *Gaia2*). A session
+is one scenario run in real time in harbor's process, with no container, and
+one agent alone (`topology: single`, no subagents), as Gaia2's own agent runs:
+the user's apps (contacts, calendar, emails, two messaging apps, shopping,
+apartments, cabs, city, files) are its tools, the scenario's task is message
+#1, and the scenario's timed events that notify (new emails and messages,
+calendar invites, cancellations; 355 in the split, a median of 2 per scenario)
+arrive as the apps' notifications. Nothing else that asks for anything is
+sent: no status checks, questions or response timers (gaia2_time_cot's clocks
+add the time, with no id and nothing to answer; gaia2_time_timer's hurry-up
+asks for what is due). Gaia2's judge checks each action against the
+scenario's reference, its time included (-10/+25 s around the reference's
+delay after what it reacts to).
+
+```bash
+uv sync --all-extras                 # the gaia2 extra: ARE 1.2.0 (Python >= 3.12)
+scripts/get_gaia2.sh                 # the 160 tasks and the Files app's data in ../gaia2-time (once)
+.venv/bin/subagents-bench preflight configs/sweeps/gaia2_time.yaml --oracle
+scripts/run_experiment.sh configs/sweeps/gaia2_time_smoke.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+scripts/run_experiment.sh configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+.venv/bin/subagents-bench gaia2-judge configs/sweeps/gaia2_time_cot.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+scripts/analyze.sh jobs/gaia2_time_cot-deepseek-v4.1-flash-1017
+```
+
+| Spec | Conditions |
+|---|---|
+| `gaia2_time.yaml` | `single_baseline`: the agent alone with the task; 7-minute sessions, 156 scenarios (the 4 whose reference fails ARE's own judge left out) |
+| `gaia2_time_cot.yaml` | the time since the session started: `single_baseline`, `single_baseline_cot_event_session` (a line per event at the start of each call's reasoning) , `single_baseline_tool_event_session` (the tool clock: each tool result opens with its call's "started" line and closes with its "ended" line) , `single_baseline_msg_session` (the time interrupt: every 15 s, the time as a user message, which stops the model's reasoning or ends its wait) and `single_noclock_baseline` (the baseline without the apps' clock, `SystemApp__get_current_time`) |
+| `gaia2_time_smoke.yaml` | the five conditions of `gaia2_time_cot.yaml` on a single-turn and a two-turn scenario |
+| `gaia2_time_interrupt_smoke.yaml` | the time interrupt every 15, 30 and 60 s on the same two scenarios, to choose its X |
+| `gaia2_time_timer.yaml` | the hurry-up: `single_baseline` and `single_wait_cap`, where a wait ends once an action of the reference is due and not done (5 to 20 s after its due time, once per action) and the harness sends "Hurry up: do now whatever is due." |
+| `gaia2_time_timer_smoke.yaml` | its two conditions on the same two scenarios |
+| `gaia2_time_noclock.yaml` | the last batch: the clock arms of `gaia2_time_cot.yaml` and the hurry-up of `gaia2_time_timer.yaml` without the apps' clock (`single_noclock_baseline_cot_event_session`, `single_noclock_baseline_tool_event_session`, `single_noclock_baseline_msg_session`, `single_noclock_wait_cap`) and their same-batch control, `single_noclock_baseline` |
+| `gaia2_time_noclock_smoke.yaml` | its five conditions on the same two scenarios |
+
+The session writes the verdict of Gaia2's judge without its LLM checks, which
+is the trial's reward until `gaia2-judge SPEC` adds the LLM checks of the text
+the agent wrote. Its judge model is the spec's `judge`,
+`configs/sail/judge.yaml` (the cheapest model on Sail's balanced tier, with
+reasoning off, about $0.05 per 156 sessions), or `--judge-model FILE`: only
+the judge runs on Sail, the agent on the `--model` file. Gaia2's own judge model is
+Llama-3.3-70B-Instruct. The analysis
+writes `gaia2.csv` and `gaia2_conditions.csv` next to its other tables
+(docs/DATA.md). The harness differs from Gaia2's own runner and agent in how
+time passes, the agent loop, the prompt and the judge (docs/DESIGN.md,
+*Gaia2*), so its success rates are for comparing conditions with each other,
+not with Gaia2's published numbers.
 
 ## Where data and figures land
 
