@@ -229,6 +229,126 @@ the runs with no agent (`oracle_search/`, `panel_baseline/`, `pilot_cores/`) and
 training with no agent, as a floor and an oracle, use `scripts/connectk_oracle_search.sh` and
 `scripts/connectk_bench.sh`.
 
+## Time in the agent's reasoning: clocks, deadlines and timestamps
+
+Harnesses usually tell an agent the time only between its turns, through messages and step notes. This study asks
+whether an agent does better when the harness shows it the time while it works, and in what form. There are two
+tasks: SWE-sweep's interactive sessions (bugs, status checks and code questions over 30 minutes) and Gaia2's `time`
+split (7-minute sessions in which actions are judged on when they happen). The model is DeepSeek-V4.1-Flash on Prime
+Inference (`configs/prime/models/deepseek-v4.1-flash-1017.yaml`, `reasoning_effort: high`) in every run. Judging
+runs on Sail. The design of each clock is in [`docs/DESIGN.md`](docs/DESIGN.md), and the columns of every table are
+in [`docs/DATA.md`](docs/DATA.md).
+
+### Setup
+
+1. Run `scripts/setup.sh` (see [Setup](#setup)), then `uv sync --all-extras`. The `gaia2` extra installs ARE 1.2.0,
+   which needs Python 3.12 or later.
+2. Put `PRIME_API_KEY` (the agent) and `SAIL_API_KEY` (the judges) in `.env`. The SWE-sweep sessions run their task
+   containers on Modal, so they also need a Modal token (`modal token new`).
+3. For Gaia2, run `scripts/get_gaia2.sh` once. It writes the 160 tasks and the Files app's data to `../gaia2-time`.
+4. For SWE-sweep, get the tasks as described in [SWE-sweep](#swe-sweep). Each sweep reads its questions from its own
+   hints folder, so copy them in before the first run, as shown below.
+
+The clocks in the reasoning use raw completions, so they need a Prime model with a `chat_format`. DeepSeek-V4.1-Flash
+has one.
+
+### SWE-sweep: manager_owner at L2
+
+Every SWE-sweep run below uses the manager_owner setting at L2: bugs, status checks and two code questions per bug.
+The control in each batch is `manager_owner_questions`, with no clock and no deadline.
+
+| Spec (`configs/sweeps/`) | Conditions (`--only`) | What it tests |
+|---|---|---|
+| `swe_interactive_cot_clock.yaml` | `manager_owner_cot_session`, `manager_owner_cot_utc`, `manager_owner_cot_blank` | The interval clock: a stamp in the reasoning every 5 s of thinking, as elapsed time or UTC. `blank` makes the same stops but writes nothing. |
+| `swe_interactive_cot_events.yaml` | `manager_owner_questions`, `manager_owner_cot_event_session`, `manager_owner_cot_event_labels` | The event clock: a line for each event at the start of each call's reasoning. `labels` writes the same lines without their times. |
+| `swe_interactive_deadline.yaml` | all 6 | A 15 s reply deadline, with "Respond now." at 15 s: no deadline, deadline only, deadline with each clock (`blank`, interval, event), and a timer the model sets itself |
+
+```bash
+M=configs/prime/models/deepseek-v4.1-flash-1017.yaml
+for s in swe_interactive_cot_clock swe_interactive_cot_events swe_interactive_deadline; do
+  mkdir -p jobs/$s/hints && cp data/questions/*.questions.json jobs/$s/hints/
+done
+scripts/run_experiment.sh configs/sweeps/swe_interactive_cot_clock.yaml --model $M --jobs-at-once 3 \
+  --only manager_owner_cot_session manager_owner_cot_utc manager_owner_cot_blank
+scripts/run_experiment.sh configs/sweeps/swe_interactive_cot_events.yaml --model $M --jobs-at-once 3 \
+  --only manager_owner_questions manager_owner_cot_event_session manager_owner_cot_event_labels
+scripts/run_experiment.sh configs/sweeps/swe_interactive_deadline.yaml --model $M --jobs-at-once 6
+```
+
+After each sweep, grade when each bug was fixed and judge the answers, then build the tables:
+
+```bash
+S=configs/sweeps/swe_interactive_deadline.yaml   # or either clock sweep
+.venv/bin/subagents-bench fix-times $S --model $M
+.venv/bin/subagents-bench grade-answers $S --model $M
+scripts/analyze.sh jobs/swe_interactive_deadline-deepseek-v4.1-flash-1017
+.venv/bin/python -m subagents_bench.analysis.time_sense jobs/swe_interactive_deadline-deepseek-v4.1-flash-1017 \
+  --out analysis/time_sense_deadline
+```
+
+- `analyze.sh` writes `levels.csv` (bugs fixed, ETA on time and questions answered correctly within 60 s), and for
+  the deadline sweep also `timers.csv` and `deadlines.csv` (the share of messages answered within 10 to 120 s).
+- `time_sense` measures how the reasoning talks about time: how often it mentions the time left or its speed, and
+  how far off its "N minutes left" claims are.
+- `levels.csv` also has `q_think_zero_frac`, the share of questions answered with no thinking. This is where the
+  event clock showed its effect.
+- With a single session per repo in each condition, a batch can show a large effect but not a small one. Compare
+  conditions within one batch: the same condition has differed between batches by more than the clocks' effects.
+
+### Gaia2: the time split, with and without the clock tool
+
+One agent alone with the user's apps, in a real-time 7-minute session on 156 of the 160 scenarios. Each version
+below ran with the apps' clock tool (`SystemApp__get_current_time`) kept and with it removed. Gaia2's judge decides
+whether a scenario passed, including whether each action came at the right time.
+
+| Version | What the agent gets | Clock tool kept | Clock tool removed |
+|---|---|---|---|
+| base | The step notes and message stamps (`[3:14 of 7:00 elapsed]`) | `gaia2_time_cot.yaml`: `single_baseline` | `gaia2_time_noclock.yaml`: `single_noclock_baseline` |
+| posts | Also the time as a user message every 15 s, which stops the model's reasoning | `gaia2_time_cot.yaml`: `single_baseline_msg_session` | `gaia2_time_noclock.yaml`: `single_noclock_baseline_msg_session` |
+| events | Also each tool result opens and closes with its time | `gaia2_time_cot.yaml`: `single_baseline_tool_event_session` | `gaia2_time_noclock.yaml`: `single_noclock_baseline_tool_event_session` |
+| events in reasoning | Also a line for each event at the start of each call's reasoning | `gaia2_time_cot.yaml`: `single_baseline_cot_event_session` | `gaia2_time_noclock.yaml`: `single_noclock_baseline_cot_event_session` |
+| hurry-up | Also "Hurry up: do now whatever is due." 5 to 20 s after an action is due | `gaia2_time_timer.yaml`: `single_wait_cap` | `gaia2_time_noclock.yaml`: `single_noclock_wait_cap` |
+| no timestamps | No time from the harness at all (`interactive.session_time: false`) | `gaia2_time_notime.yaml`: `single_notime_appsclock` | `gaia2_time_notime.yaml`: `single_notime_baseline` |
+
+Run the smoke first, then each spec with the conditions you need. Each run of 156 sessions takes about 85 minutes,
+and DeepSeek on Prime cost about $1.30 per condition.
+
+```bash
+M=configs/prime/models/deepseek-v4.1-flash-1017.yaml
+.venv/bin/subagents-bench preflight configs/sweeps/gaia2_time.yaml --oracle
+scripts/run_experiment.sh configs/sweeps/gaia2_time_smoke.yaml --model $M
+scripts/run_experiment.sh configs/sweeps/gaia2_time_cot.yaml --model $M
+scripts/run_experiment.sh configs/sweeps/gaia2_time_timer.yaml --model $M
+scripts/run_experiment.sh configs/sweeps/gaia2_time_noclock.yaml --model $M
+scripts/run_experiment.sh configs/sweeps/gaia2_time_notime.yaml --model $M \
+  --only single_notime_baseline single_notime_appsclock
+```
+
+Then add the LLM checks of Gaia2's judge (on Sail) and build the tables:
+
+```bash
+S=configs/sweeps/gaia2_time_notime.yaml   # each spec in turn
+.venv/bin/subagents-bench gaia2-judge $S --model $M --judge-model configs/sail/judge.yaml
+scripts/analyze.sh jobs/gaia2_time_notime-deepseek-v4.1-flash-1017
+```
+
+- `analyze.sh` writes `gaia2.csv` (one row per session) and `gaia2_conditions.csv` (the pass rate per condition,
+  with its 95% interval, and the share of time-checked actions done on time).
+- `scripts/gaia2_time_figure.py` writes the table of all six versions (pass rates, cost per scenario and model calls)
+  and the chart of cost against pass rate. It takes the no-timestamps analysis folder and an output folder.
+- `scripts/gaia2_clock_calls.py` shows when the agent calls the clock tool. Give it `LABEL=JOB_DIR` pairs, one per
+  condition folder.
+
+```bash
+.venv/bin/python scripts/gaia2_time_figure.py analysis/gaia2_time_notime-deepseek-v4.1-flash-1017 figures/gaia2_time
+J=jobs/gaia2_time_notime-deepseek-v4.1-flash-1017
+.venv/bin/python scripts/gaia2_clock_calls.py notime_kept=$J/gaia2_time_notime-deepseek-v4.1-flash-1017__r1__single_notime_appsclock
+```
+
+The same condition run in two batches has differed by up to 18 of 156 scenarios, so compare versions run in the
+same batch where possible. The judge is DeepSeek-V4-Flash on Sail with reasoning off, not Gaia2's own Llama judge, so
+these pass rates compare versions with each other, not with Gaia2's published numbers.
+
 ## Earlier study: orchestrator and subagents on Terminal-Bench
 
 The repository started as a batch study of cost and latency on Terminal-Bench 2.0; the
