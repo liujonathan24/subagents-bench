@@ -48,13 +48,23 @@ from .load import load_trial
 ISOLATED = re.compile(r"single_bug(\d+)$")
 FAILURES = ("provider_error", "agent_crash")  # invalid sessions that count as failures
 BUG = ["task_name", "subtask_id"]
+# the columns read, for a table the analysis wrote empty (a bare newline: a sweep without bugs or fix times)
+COLUMNS = {"episodes.csv": ["condition", "trial_name", "task_name", "cost_total", "valid", "invalid_reason",
+                            "trial_dir"],
+           "fixes.csv": ["condition", "trial_name", "task_name", "subtask_id", "fixed_end", "ready_session_sec",
+                         "valid"],
+           "messages.csv": ["condition", "trial_name", "task_name", "kind", "subtask_id", "fixed", "valid"]}
+ROW_COLUMNS = ["point", "n_bugs", "n_fixed", "fixed_frac", "usd_per_bug", "usd_total", "usd_per_repo", "n_dropped"]
 
 
 def _read(d: Path, name: str) -> pd.DataFrame:
     path = d / name
     if not path.is_file():
         raise SystemExit(f"[FAIL] {path} not found: run scripts/analyze.sh on that sweep first")
-    return pd.read_csv(path, low_memory=False)
+    try:
+        return pd.read_csv(path, low_memory=False)
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame(columns=COLUMNS.get(name, []))
 
 
 def counted(episodes: pd.DataFrame) -> tuple[set[str], set[str]]:
@@ -94,9 +104,12 @@ def _bugs(d: pd.DataFrame) -> set[tuple]:
 
 
 def l0_table(levels: Path, isolated: Path, root: Path = Path(".")) -> pd.DataFrame:
+    """The points (module doc); no rows when the levels sweep has no bug in an L0 session (no fixes rows)."""
     ep, fx = _load(levels)
     shared_ep = ep[ep["condition"].str.endswith("_baseline")]
     shared = fx.merge(shared_ep[["trial_name", "cost_total", "trial_dir"]], on="trial_name")
+    if shared.empty:
+        return pd.DataFrame(columns=ROW_COLUMNS)
     shared["usd"] = shared["cost_total"] / shared.groupby("trial_name")["subtask_id"].transform("count")
     iep, ifx = _load(isolated)
     iso = ifx.merge(iep[["trial_name", "cost_total", "trial_dir"]], on="trial_name")
@@ -133,9 +146,11 @@ def l0_table(levels: Path, isolated: Path, root: Path = Path(".")) -> pd.DataFra
 
 
 POINT_LABEL = {"background_hinted": "same session: orch + sub", "manager_background": "same session: sub only",
-               "manager_owner": "same session: owner", "isolated": "independent sessions"}  # legend names
+               "manager_owner": "same session: owner", "single": "same session: single agent",
+               "isolated": "independent sessions"}  # legend names
 TITLE = {"background_hinted": "Cost Performance Frontier", "manager_background": "Cost Performance Frontier: subagents only",
-         "manager_owner": "Cost Performance Frontier: subagents with owner"}
+         "manager_owner": "Cost Performance Frontier: subagents with owner",
+         "single": "Cost Performance Frontier: single agent"}
 SHORT = {"claude-opus-5.5": "Opus 5.5", "claude-sonnet-5.5": "Sonnet 5.5", "gpt-5.6-sol": "GPT-5.6 Sol",
          "gpt-5.6-terra": "GPT-5.6 Terra", "gpt-5.6-luna": "GPT-5.6 Luna", "kimi-k3": "Kimi K3",
          "deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash"}  # display names for the legend
@@ -151,6 +166,8 @@ def levels_table(levels: Path) -> pd.DataFrame:
     ep, m = _read(levels, "episodes.csv"), _read(levels, "messages.csv")
     keep, failed = counted(ep)
     m = m[(m["kind"] == "bug") & m["trial_name"].isin(keep)].copy()
+    if m.empty or "subtask_id" not in m:  # no bug (a sweep of questions only): no rows
+        return pd.DataFrame(columns=[*ROW_COLUMNS, "level"])
     m["fixed"] = _flag(m, "fixed") & ~m["trial_name"].isin(failed)
     m = m.merge(ep[["trial_name", "cost_total"]], on="trial_name")
     m["usd"] = m["cost_total"] / m.groupby("trial_name")["subtask_id"].transform("count")
@@ -419,6 +436,9 @@ def main(argv: list[str] | None = None) -> int:
               if a.levels else None)
     if levels is not None:
         levels.to_csv(a.out / "levels_cost.csv", index=False)
+    if not pd.to_numeric(table["usd_per_bug"], errors="coerce").notna().any():  # no bug in any point
+        print(f"[SKIP] {a.out / 'l0.png'}: no point has a bug (l0.csv written)")
+        return 0
     plot(table, a.out / "l0.png", title="Cost Performance Frontier: all settings", levels=levels)
     # the same plot with one shared setting at a time against the isolated points: l0_<setting>.png
     shared = [pt for pt in dict.fromkeys(table["point"]) if not pt.startswith("isolated")]

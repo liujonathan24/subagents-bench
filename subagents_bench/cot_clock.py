@@ -83,9 +83,10 @@ class CotClock:
 
 EVENT_LABEL = re.compile(r"[a-z0-9 #_-]+")  # an event line's label: never text the model or the user wrote
 # a line of the model's own reasoning that reads as an event line (prompts.COT_EVENT), with or without a time
-EVENT_LINE_LIKE = re.compile(r"(?:\[[^\]\n]*\]\s*)?(?:[a-z]+(?:_[a-z]+)*|unknown tool) (?:started|ended)|"
+# (a Gaia2 world's app tools are lowercased "app__action", its notifications "notification received")
+EVENT_LINE_LIKE = re.compile(r"(?:\[[^\]\n]*\]\s*)?(?:[a-z]+(?:__?[a-z]+)*|unknown tool) (?:started|ended)|"
                              r"(?:\[[^\]\n]*\]\s*)?(?:message(?: #\d+)? received|report from [a-z0-9 _-]+ received|"
-                             r"timer went off|your response was interrupted)")
+                             r"timer went off|your response was interrupted|notification received)")
 
 
 def server_urls(cfg: Any) -> tuple[str, str]:

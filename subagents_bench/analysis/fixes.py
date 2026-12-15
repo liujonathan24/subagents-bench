@@ -73,7 +73,7 @@ def snapshot_records(t: Trial) -> list[dict]:
     if recs is None:  # a loader that does not know the kind: read the file
         try:
             path = t.dir / "agent" / "snapshots.jsonl"
-            recs = [json.loads(x) for x in path.read_text().splitlines() if x.strip()] if path.is_file() else []
+            recs = [json.loads(x) for x in path.read_text().split("\n") if x.strip()] if path.is_file() else []
         except (OSError, ValueError):
             recs = []
     return sorted((r for r in recs if isinstance(r, dict) and isinstance(r.get("seq"), int)), key=lambda r: r["seq"])

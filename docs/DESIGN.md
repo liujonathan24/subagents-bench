@@ -624,6 +624,57 @@ interrupt keeps the partial turn. The lines name messages by `#N`, so the analys
 runs it at L2 only, as the interval clock's L2 runs (the same three settings, five tasks and messages), with
 final_levels' `*_questions` as the same-batch control.
 
+**Tool clock.** `interactive.tool_clock` gives the model the event clock's lines for its tool calls through the tool
+results on the chat endpoint, where the baseline runs, instead of through the reasoning on raw completions
+(`config.time_channel` `tool_event`; `subagents_bench/tool_clock.py`). The harness, not the tools, writes them: each
+tool result opens with "[3:10 elapsed] <tool> started" and closes with "[3:12 elapsed] <tool> ended", the times of its
+`tools.jsonl` record in the session clock (`_on_tool_time`, `_result_text`, through the orchestrator's `_result_text`
+hook). Every call gets both lines, each of several parallel calls its own and `wait` too, and the step note
+(`[m:ss of m:ss elapsed]`) still follows the last result. The tools' names, descriptions and outputs are unchanged.
+Events without a tool result get no line: the implicit wait after a reply without a tool call, and the messages and
+notifications received (their headers carry `[m:ss elapsed]` already). A paragraph at the end of the system prompt
+(`prompts.time_channel_note`) says so in the event clock's words (`COT_EVENTS`) with only the channel changed: the
+lines are in the tool results, come from the harness, not from the tool, need no reply, and must never be written by
+the model. A condition has at most one of `cot_clock` and `tool_clock`. The time has no message id and asks for
+nothing, so the tool clock is allowed in a Gaia2 world and `reply` still answers only #1. The tool clock minus the
+baseline is the time through the tool results; the tool clock minus the event clock is the channel together with the
+decoding path (the chat endpoint against raw completions). Records and columns: docs/DATA.md.
+
+**Time interrupt.** `interactive.time_interrupt_every_sec` (X) sends the time since the session started as a user
+message every X seconds of session time, on the chat endpoint (`config.time_channel` `msg_interval`;
+`subagents_bench/time_interrupt.py`). The ticks come at t0 + X, t0 + 2X, ... (`Ticks`), whatever the agent is doing:
+- the model is reasoning, or its call has not streamed yet: the call is stopped at the first line end of its reasoning
+  at or after the chunk at which the tick came due (a tick that came before the first chunk is due at the first chunk
+  that carries reasoning, since it stays due until a delivery sends it), or mid-line `LINE_WAIT_SEC` (3 s) later
+  (`TimeStop`, the call's `stop_rule`, checked on every stream chunk in `ChatClient._attempt`). What the chunk
+  streamed past the cut is dropped. The reasoning up to the cut is kept as an assistant turn of reasoning alone
+  (content "", `reasoning_content` the partial), the next step delivers "[3:12 elapsed]", and the model goes on in a
+  new call;
+- the model is waiting (the `wait` tool or the wait after a reply without a tool call): the wait ends (`_wait` returns
+  `time`), and the next step delivers the time;
+- otherwise (a tool running, the reply's text or tool call already streaming, a call that streams no reasoning) the
+  time goes with the next delivery, and a wait that starts while a tick is due ends at once.
+The time is the last paragraph of the delivered user message, after the notifications delivered with it, and shows
+when it is sent; ticks that came since the last one go as one message. A call is never stopped once its text or a
+tool call has started, nor one that streamed no reasoning, and after `time_interrupt_max_in_row` (5) stops in a row
+the next call runs to its end. The ticks never keep a session going: an untimed wait returns `idle` before it
+returns `time`, so a session that has nothing left ends as its baseline's would. A paragraph at the end of the system
+prompt (`prompts.time_channel_note`) says so in the interval clock's words (`COT_CLOCK`) with the channel and what the
+message does: it comes from the harness, not from the user, and needs no reply. The message interrupt and the
+response timers are refused with it, so it is the only rule that stops a call, and a condition has at most one of
+`cot_clock`, `tool_clock` and the time interrupt. A stopped call cannot go on in place on the chat endpoint, so each
+stop costs a new request (the prefill, mostly from Prime's prefix cache: `time_pause_sec`) and an orchestrator step,
+and the model goes on from a closed turn and a user message, not mid-reasoning. It needs an orchestrator that keeps
+an earlier turn's reasoning: Prime with a `chat_format` and a `reasoning_effort` (`config.time_interrupt_problems`;
+DeepSeek-V4.1 keeps every turn's reasoning, and without `reasoning_effort` Prime serves it without thinking). Qwen's
+templates drop earlier turns' reasoning, so the kept partial would vanish there. The time interrupt minus the
+baseline is the time as a user message together with its stops and woken waits; each stop is a cue of its own (the
+turn ended) that a stamp in the reasoning is not. The analysis counts each call of a chain of stops as a call
+(`orch_think_mean_sec` leaves out the stopped ones, which end `interrupted`). `gaia2_time_cot` runs it at X = 15 s,
+from `gaia2_time_interrupt_smoke` (15, 30 and 60 s on two scenarios): 49 of the smoke's 50 ticks ended a wait and one
+stopped the model's reasoning, so at these X it is mostly a wake-up that carries the time, and 15 s is below the
+judge's 25 s late side, so an agent that waits too long is woken before a due action's window closes.
+
 **Background subagents.** With `subagent.spawn_mode: background` (parallel
 strategy only), `spawn_subagents` starts each granted instruction on a pool
 of `max_concurrent` threads and returns at once, naming the subagents;
@@ -1440,6 +1491,238 @@ kills the process group in every `pid_<n>` file the tool wrapper left, and
 removes `/tmp/.sb/arb`. The result goes to `episode.cancel_kill`, and the
 episode ends `cancelled`. An agent timeout is an outcome: harbor still runs
 the verifier.
+
+### Gaia2 (`gaia2/`, `harness/gaia2.py`)
+
+`interactive.world: gaia2` runs a session on a scenario of Gaia2's `time` split
+(Meta's ARE simulator, `meta-agents-research-environments` 1.2.0, the `gaia2`
+extra) in place of a SWE-sweep task, with one agent alone in place of
+final_levels' settings: `topology: single` with every app tool, as Gaia2's own
+agent runs (`interactive.apps_clock: false` leaves out one, the apps' clock,
+below). The only messages that ask for anything are the scenario's own,
+its task (#1) and the apps' notifications, so it has no levels: config refuses
+status checks, questions, response timers, the message interrupt, subagents
+and a restricted tool set in a world (*Not supported* below). The clocks in
+the reasoning work as in a SWE-sweep session, and so do the tool clock (*Tool
+clock*), which writes the time into the tool results, and the time interrupt
+(*Time interrupt*), which sends it as a user message: it has no id, asks for
+nothing, and `reply` still answers only #1. In a world the `utc` clock shows
+the apps' clock (2024-10-15 07:00 UTC at the start), and the event clock's
+prompt names the apps' notifications in place of subagent reports; its line
+for a hurry-up is `message received`. The hurry-up (*Hurry-up*) is the
+one message of ours that asks for something: what the scenario already asks
+for, once it is due.
+
+**Tasks.** `scripts/get_gaia2.sh` (`subagents-bench gaia2-tasks`) writes one
+harbor task dir per scenario, `gaia2-time__<scenario id without scenario_>`
+(`gaia2-time__universe_27_daamy9`), at a pinned commit of
+the dataset: `instruction.md` (the apps and their clock; the same for every
+task), `tests/gaia2/scenario.json.gz` (the scenario, checked against
+`meta.json`'s sha256) and a stub `test.sh`. Next to the tasks it puts the
+Files app's data (260 MB): ARE otherwise lists it on Hugging Face at every
+load, whose anonymous quota runs out, and a scenario whose Files app fails to
+load loses that app without an error (the world raises instead). In four
+scenarios (`gaia2.tasks.ORACLE_FAILS`) the reference logs its message to the
+user in the same simulated second as, and ahead of, other actions of its turn,
+which then fall into a turn the judge never reads, so the reference's own
+replay fails ARE's judge. An agent that messages the user after those actions
+can pass them, but preflight's oracle cannot check them, so
+`configs/sweeps/gaia2_time.yaml` runs the other 156.
+
+**The world** (`gaia2/world.py`, `Gaia2World`) is prepared as ARE's benchmark
+runner prepares a scenario (a SystemApp, the duration, an oracle run the judge
+compares with, the turns) and runs in harbor's process, in real time: ARE's
+clock starts at the session's start (2024-10-15 07:00 UTC in the apps) and
+advances 1 s per second, never paused while a model thinks, so a slow agent is
+late in the world as it is for the user. Its duration is Gaia2's 420 s, or 5 s
+past the session's wall clock if that is longer (425 s for gaia2_time's 420 s
+sessions, whose deadline comes first). The apps' tools are the agent's tools
+(`App__action`, ARE's own descriptions): all 99, 61 that read and 38 that
+change the apps (`write_operation`). Left out: ARE's user channel (the harness
+has `reply`) and `SystemApp__wait_for_notification`, which jumps the clock (the
+harness has `wait`). `interactive.apps_clock: false` also leaves out the
+apps' clock, `SystemApp__get_current_time` (the scenario's date and time of
+day), and its sentence in the system prompt; a call to it is then an unknown
+tool that never reaches the apps (`gaia2_time_cot`'s `single_noclock_baseline`:
+what the apps' clock adds;
+the time stays in each step's note and each notification, and no reference
+action of the time split calls it; `gaia2_time_noclock` runs the clock arms
+and the hurry-up without it, with that arm again as their control). Every call goes through one lock that ARE's
+tick also takes; an app's error is the tool's result. Harbor runs it with `-e
+subagents_bench.harness.gaia2:NullEnvironment` (no container) and `--verifier
+...:Gaia2Verifier`, which the sweep passes for `harbor.environment: gaia2`.
+
+**Messages.** The scenario's task is message #1, recorded like a bug whose
+subtask is the scenario. A `reply` to #1 is also the agent's message to
+Gaia2's user (`AgentUserInterface.send_message_to_user`, `gaia2_user: true` in
+`replies.jsonl`; config refuses a world without `replies: true`), which the judge counts and which ends a turn of a
+multi-turn scenario (63 of the 160: 62 with two turns and
+`universe_26_6ko4br` with three; the other people's replies come after the
+agent reports): the prompt says to reply to #1 only as the request needs,
+and a reply to #1 before a turn's work is done fails the scenario. Text
+naming #1 never reaches that user: a response without a tool call is a wait,
+as in a SWE-sweep session. The scenario's own
+events that notify reach the agent as the apps' notifications (ARE's
+`medium` verbosity, Gaia2's default; `interactive.notifications`): new emails
+and messages, calendar events added or deleted by others, cancelled orders and
+rides; 355 of the split's 490 events, a median of 2 per scenario, none in 52
+scenarios. The others (new or changed products, items, apartments and
+discount codes, crime rates, a participant added to a conversation, a ride's
+status) change the apps silently, as under Gaia2. Notifications are delivered between steps like messages
+(`inbox.jsonl` kind `notification`; the event clock's line `notification
+received`); they never interrupt a call. A session is idle only when no notification is waiting and the scenario has
+nothing left to send (a later turn's condition counts, and so does a
+notification ARE has queued but not yet delivered); notifications queued at
+the very end are recorded when the world stops.
+
+**Judging** (`gaia2/judge.py`). Gaia2's judge (ARE's `GraphPerEventJudge`)
+pairs the agent's actions with the reference's: the same tool calls, ids and
+datetimes, in a causal order, each within -10/+25 s of the reference's delay
+after the event it reacts to. It ends a turn at every message to the user, so
+a message to the user in any turn but the last starts the next turn on its own
+and fails its tool counts; the one extra message ARE allows only helps a turn
+whose reference ends without one. A session
+ends by writing its world's completed events (`gaia2_events.json`) and the
+verdict of that judge without its LLM checks (`gaia2_verdict.json`, `judge:
+hard`); the same hard judge advances the turns of multi-turn scenarios during
+the session: turn k starts once the agent has sent at least k messages to the
+user (ARE's own condition wants exactly k), checked once per tick, and a
+failure or an error of the judge there is recorded in the verdict's
+`turn_failures` while the scenario goes on. An error of the judge (its LLM
+engine's included) means no verdict: `success` null and `error` set, a grader
+failure. The
+verifier's reward is that verdict. `subagents-bench gaia2-judge SPEC` judges
+the saved events again with the official judge, its LLM checks of the text the
+agent wrote included (at temperature 0, through our client: ARE's LiteLLM
+engine rewrites True/False in replies). It reads them back as ARE's import
+does, except that an argument given as "" or None is kept as given: ARE's
+import refuses it for a type that is not optional, which would leave a session
+that made such a call (a shop search for "") unjudged. It keeps the hard
+verdict as `gaia2_verdict_hard.json` and rewrites the trial's rewards
+(`reward_hard` keeps the old one); it stops at a billing error (exit 3),
+leaves a trial's files as they were on any other error, and reads a trial's
+relative task path against the spec's root. Its judge model is
+`--judge-model FILE`, else the spec's `judge` (a model file, loaded and checked
+with the spec), else the writer model. The Gaia2 specs' judge is
+`configs/sail/judge.yaml`, the cheapest model on Sail's balanced tier
+(DeepSeek-V4-Flash-0731; flex is background-only and may queue a run's first
+call for an hour), with reasoning off (`reasoning_effort: none`, the setting
+it was checked with): only the judge runs on Sail, the agent on the model given
+with `--model`. Gaia2's own judge model is Llama-3.3-70B-Instruct (on Prime at
+about $1.85 per 156 sessions, against about $0.05 for the Sail judge). The
+Sail judge was checked against Llama on Prime: ARE's sanity check on the
+reference's messages to the user, its soft checks on the reference's actions
+compared with themselves and with another scenario's text, parse errors, and
+the verdicts on the smoke sessions (the rates are in `configs/sail/judge.yaml`).
+A judge model must pass the reference's own messages: DeepSeek-V4.1-Flash on Prime,
+tried as a stand-in, rejected the reference's message of `universe_27_daamy9`
+in ARE's sanity check on messages to the user (which sees the call as
+`content: ...`) in 2 of 2 tries, calling the `content:` prefix a technical
+artifact. Preflight's oracle replays
+each scenario's reference actions and judges them (`Gaia2OracleAgent`).
+
+**Hurry-up.** `interactive.hurry_when_due` (`gaia2/due.py`; gaia2_time_timer's
+`single_wait_cap`) is a diagnostic that uses the reference's timing on purpose:
+while the agent waits, an action of the reference that is due and not done
+ends the wait, and the next delivery sends "Hurry up: do now whatever is due."
+as a user message with no id (`reply` still answers only #1; the system prompt
+is the baseline's, with nothing about it). An action is due as the judge times
+it: time-checked (its reference delay `rel` after the latest of its parents and
+the start is over 1 s: 697 of the split's 1,260 agent actions), at `due =
+anchor + rel`, its anchor the latest live time among the parents with the
+latest reference time (an ENV or USER parent: the live event with its id; an
+agent parent: the agent's action the judge matches to it), and passes in
+`[due - 10, due + 25]`. To know the anchors and what is done, a shadow of the
+judge (`DueShadow`) runs ARE's matching again over the live event log at each
+check: per turn up to the agent's current one (turns end at its messages to
+the user), the ENV and USER events by id, then each reference action in ARE's
+order: *blocked* while a parent is unmatched, *matched* to the first write
+(after all its parents) that ARE's own per-event judge accepts (the time check
+and the hard argument checks, placeholders resolved over the shadow's matches;
+no LLM); then, once every action of the turn is matched or not, *done_off* if a
+write neither matched nor done_off passes the argument checks alone (done
+outside its window: the judge fails it, and doing it again would fail the count
+check), else *pending*. A write outside its window is never entered in the
+matches, as the judge never matches it, so its action's children stay blocked
+(the judge never reaches them); it marks at most one action done_off, and a
+write an action matches marks none. Earlier turns' matches are kept: 17
+arguments in 7 scenarios point at an earlier turn's action. Placeholders
+resolve into private copies, so the judge that gives the verdict is never
+changed. On the 156 reference runs the shadow's due time is the judge's own
+(from its matching, after judging) for every one of their 681 time-checked
+actions, and for the 462 of the 94 single-turn scenarios also with every action
+5 s late (`tests/test_gaia2_due.py`; three scenarios by default, all with
+`SB_GAIA2_DUE_ALL=1`). The rule, in world time:
+an action is hurried once, only during a wait (the `wait` tool, or the wait
+after a reply without a tool call: `_wait`), if it is time-checked and pending,
+`due + 5 <= now < due + 20`, and the agent has made fewer writes of its tool in
+the turn than the reference has (the count gate: one more would fail the count
+check); several at once go as one message, after anything else delivered with
+it. A hurry-up a wait has taken is ready, as a due notification is: until the
+next step delivers it, it also ends any later wait of the same step and keeps
+the session from ending idle. The 5 s grace keeps the agent from being hurried
+just as it acts on its own (in gaia2_time_noclock_smoke's
+`single_noclock_wait_cap` on `universe_22_eb0ae3`, the agent's own 50 s wait
+ended 0.9 s after its event was due, and it read the replies and added the
+event 4.9 s after the due time, unprompted: with no grace a hurry-up would
+have ended that wait at the due time); stopping at +20 s leaves 5 s to act
+before the window closes. An action whose hurry may still come before the
+deadline keeps an untimed wait from ending the session idle, as a response
+timer that fires before the deadline does: an idle end is the agent waiting
+with nothing left to wake it, the same verdict as waiting until the deadline,
+so the arm differs from its baseline in the message alone; otherwise the
+hurry-up could not reach an agent that had stopped (`universe_27_daamy9`'s
+message to the user is due 19 s after the last invite, when the scenario has
+nothing left to send). It never stops a call. Records: the steps'
+`hurry_message` and `hurry_ids`, episode.json's `hurry_ups` (per action: when
+due, when hurried and delivered, the anchor, and whether the agent did it in
+its window after the delivery, from the shadow over the final log) and their
+counts, which `gaia2.csv` carries.
+
+**How it differs from Gaia2's own runs.** Gaia2's numbers come from ARE's
+runner and its one agent, which this harness replaces:
+- *Time.* ARE pauses the apps' clock around each model call and charges it the
+  call's `completion_duration`, which none of ARE 1.2.0's engines report, so
+  thinking costs no time; `wait_for_notification` jumps the clock to the next
+  notification. Here the clock runs in real time throughout, `wait` waits in
+  real time, and each step's last tool result ends with the time used.
+- *The agent.* ARE's writes a thought and one JSON action per model call (text
+  ReAct), at most 80 for the whole scenario, with no reasoning setting sent and
+  every tool result in full. Ours makes native tool calls, several per response,
+  with the model's reasoning on and kept in the history, a 2000-call safety cap,
+  and tool results cut to 12,000 characters (head and tail).
+- *The prompt.* Ours (the session and its length, that the actions and their
+  times are checked, `reply` and `wait`) in place of ARE's (MetaOSSAgent, the
+  date to the hour, the list of tools that notify).
+- *Messages to the user and the end.* ARE's `send_message_to_user` ends the
+  agent's turn, and at the last turn the run; text without an action is a
+  format error to retry. Here `reply` to #1 calls the same tool and the agent
+  goes on; text without a tool call is a wait and never reaches the user; an
+  untimed wait ends the session once nothing is left to come (ARE has no
+  untimed wait: without a timeout it returns at once).
+- *Turns.* ARE's turn check wants exactly k messages, runs the full judge with
+  its LLM checks and stops the run on a failure; ours wants at least k, runs
+  the hard checks and records a failure (the verdict is the same).
+- *Scoring.* The session's reward is the judge without its LLM checks, so text
+  that is wrong in an action with the right calls, ids and times passes, until
+  `gaia2-judge` adds them with the Sail judge; 156 scenarios and one run each,
+  where Gaia2 has 160, three runs and Llama-3.3-70B as judge.
+
+So a success rate here is not Gaia2's number for the model; comparisons between
+conditions of this harness are the clean ones.
+
+**Not supported.** One scenario per session. Several scenarios of one universe
+(the 10 universes share their initial state) could run as one session with
+several requests, the closest analogue of several bugs; oracle replays of such
+merged sessions pass, but ARE's validation of a scenario and its judge assume
+one task, so per-scenario judging over a shared log is left for later. No
+levels: status checks, questions, response timers (`respond_within_sec`,
+`self_timer`) and the message interrupt are config errors in a world. The only
+message that asks for anything is the task (and the hurry-up, for it), and a reply to it is the
+message to the user that ends a turn, so nothing would ask for a reply; and with DeepSeek-V4.1-Flash's short
+calls (a median of about 1 s and at most 9.2 s in the smoke), a timer that
+stops long thinking would hardly ever fire. No subagents, snapshots,
+`require_eta`, bundles, urgent bugs or changes of plan either.
 
 ### Records (`records.py`)
 

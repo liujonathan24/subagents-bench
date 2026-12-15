@@ -38,6 +38,10 @@ CHARS_PER_TOKEN = 4.0  # an aborted call's prompt estimate when no earlier call 
 # (DeepSeek-V4.1-Flash, 2026-10-16: median 16, 10th-90th percentile 14-20 over 128 calls)
 TOKENS_PER_CHUNK = 16.0
 ARG_CHARS = 2000  # per string argument of a tool call in its record (the transcript has them whole)
+# the time channels' counts of stamps and event lines the model wrote itself (tool_clock.leak_fields), summed in
+# episode.json
+LEAK_FIELDS = ("n_model_stamps", "n_model_event_lines", "n_text_stamps", "n_text_event_lines", "n_arg_stamps",
+               "n_arg_event_lines")
 
 
 def clip_arguments(arguments: Any) -> Any:
@@ -204,37 +208,49 @@ class EpisodeRecorder:
 
     def llm(self, who: Who, client: Any, system: str, messages: list[Message], tools: list[ToolSpec],
             step: int, interrupt: Callable[[CallCancel], bool] | None = None,
-            clock: Any = None) -> tuple[LLMResponse, str]:
+            clock: Any = None, stop_rule: Callable[[CallCancel, float], bool] | None = None,
+            extra: Callable[[dict[str, Any], LLMResponse | None, CallCancel | None], dict[str, Any]] | None = None,
+            ) -> tuple[LLMResponse, str]:
         """One recorded, stop-aware LLM call -> (response, call_id). A provider or billing
         failure of any role stops the episode (fail-fast) and is re-raised. With ``interrupt``
         (interactive interrupts) the call is aborted once it says so: recorded with error and
         finish_reason ``interrupted``, its ``interrupt_cause`` and estimated tokens, then
         CallInterrupted is re-raised carrying ``call_id`` and ``cancel`` (the partial reply).
         With ``clock`` (the clock in the reasoning, cot_clock.py) the record adds the clock's fields,
-        and a stop closes the call's stream (a cancel) rather than leave its segments running."""
+        and a stop closes the call's stream (a cancel) rather than leave its segments running.
+        ``stop_rule`` (the time interrupt) is checked in the stream after each chunk that carried data
+        (``CallCancel.check_stop``; cause ``time``), recorded as an interrupt. ``extra(record, response,
+        cancel)`` (the tool clock, the time interrupt) returns more fields for the call's record, whether it
+        ended, was interrupted (response None) or failed (both None)."""
         call_id = self.new_id("call")
         base = {"call_id": call_id, **who.fields(), "step": step, "model": client.cfg.model}
-        cancel = CallCancel() if interrupt is not None or clock is not None else None
+        cancel = CallCancel() if interrupt is not None or clock is not None or stop_rule is not None else None
+        if cancel is not None:
+            cancel.stop_rule = stop_rule
         t0 = time.time()
+
+        def more(record: dict[str, Any], r: LLMResponse | None, c: CallCancel | None) -> dict[str, Any]:
+            return record if extra is None else {**record, **extra(record, r, c)}
+
         try:
             r = complete_stoppable(client, system, list(messages), tools, self.stop_event, interrupt, cancel, clock)
         except CallInterrupted as e:
-            self.write("calls", {**base, **self._interrupted(who, cancel, system, messages, tools), "t_start": t0,
-                                 "t_end": time.time()})
+            self.write("calls", more({**base, **self._interrupted(who, cancel, system, messages, tools), "t_start": t0,
+                                      "t_end": time.time()}, None, cancel))
             e.call_id, e.cancel = call_id, cancel
             raise
         except BaseException as e:
-            self.write("calls", {
+            self.write("calls", more({
                 **base, "t_start": t0, "t_first_chunk": None, "t_end": time.time(), "prompt_tokens": 0,
                 "cached_tokens": 0, "completion_tokens": 0, "reasoning_tokens": None, "finish_reason": None,
                 "n_tool_calls": 0, "n_attempts": getattr(e, "n_attempts", 0), "backoff_sec": getattr(e, "backoff_sec", 0.0),
                 "stream_repairs": 0, "one_call_retry": False, "error": "cancelled" if isinstance(e, AgentStopped) else f"{type(e).__name__}: {e}"[:2000],
                 "n_chunks": None, "tokens_estimated": False,
-            })
+            }, None, None))
             if isinstance(e, (ProviderError, BillingError)):
                 self.fail(e)
             raise
-        self.write("calls", {
+        self.write("calls", more({
             **base, "t_start": r.t_start, "t_first_chunk": r.t_first_chunk, "t_reasoning_end": r.t_reasoning_end,
             "t_end": r.t_end,
             "prompt_tokens": r.prompt_tokens, "cached_tokens": r.cached_tokens, "completion_tokens": r.completion_tokens,
@@ -249,7 +265,7 @@ class EpisodeRecorder:
                 **({"n_event_lines": r.n_event_lines, "cot_events": r.cot_events,
                     "n_model_event_lines": r.n_model_event_lines} if r.cot_events is not None else {})}
                if r.n_segments else {}),
-        })
+        }, r, cancel))
         if r.prompt_tokens and cancel is not None:
             with self._lock:
                 self._last_prompt[who.agent_id] = (prompt_chars(system, messages, tools), r.prompt_tokens)
@@ -371,8 +387,28 @@ class EpisodeRecorder:
                                     n_timer_interrupts=sum(1 for c in calls if c.get("interrupt_cause") == "timer"),
                                     n_cot_stamps=sum(c.get("n_stamps") or 0 for c in calls),
                                     n_cot_event_lines=sum(c.get("n_event_lines") or 0 for c in calls))
+                icfg = self.episode["config"]["interactive"]
+                if icfg.get("tool_clock") or icfg.get("time_interrupt_every_sec") is not None:
+                    self.episode.update(self._time_totals(calls))
             self._write_episode()
             return self.episode
+
+    def _time_totals(self, calls: list[dict[str, Any]]) -> dict[str, Any]:
+        """The time channels' episode totals (docs/DATA.md), from the orchestrator's calls and steps: the tool
+        clock's lines, and the time interrupt's messages, stops, capped chains and pauses (``n_time_wait_ends``, the
+        waits it ended, comes from the session at its end)."""
+        orch = [c for c in calls if c.get("time_channel") is not None]
+        steps = self.records["steps"]
+        return {
+            "n_time_lines": sum(c.get("n_time_lines") or 0 for c in orch),
+            "n_tool_time_lines": sum(s.get("n_tool_time_lines") or 0 for s in steps),
+            "n_time_messages": sum(1 for s in steps if s.get("time_message")),
+            "n_time_ticks": sum(s.get("n_ticks") or 0 for s in steps),
+            "n_time_interrupts": sum(1 for c in orch if c.get("interrupt_cause") == "time"),
+            "n_time_chains_capped": sum(1 for c in orch if c.get("time_capped")),
+            "time_pause_sec": sum(c.get("time_pause_sec") or 0.0 for c in orch),
+            **{k: sum(c.get(k) or 0 for c in orch) for k in LEAK_FIELDS},
+        }
 
     def update(self, **fields: Any) -> None:
         """Change ``episode.json`` after finalize (harbor's cancel kill, a local verdict)."""
