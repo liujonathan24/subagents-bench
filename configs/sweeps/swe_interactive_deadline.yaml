@@ -1,0 +1,58 @@
+# A reply deadline with and without a clock in the reasoning: does a model that can see the time while it thinks
+# meet the user's requested reply time better? final_levels' L2 sessions (*_questions) for manager_owner, each message
+# asking for a reply within 15 s (respond_within_sec). "Respond now." comes only once the 15 s are over
+# (respond_now_lead_sec 0), so a reply within 15 s is the model's own doing, not the interrupt's:
+#   manager_owner_questions                        no deadline, no clock (the same-batch control)
+#   manager_owner_user_timer                       the deadline, no clock
+#   manager_owner_user_timer_cot_blank             + the raw decoding path and its stops, nothing written
+#   manager_owner_user_timer_cot_session           + the interval clock, a stamp every 5 s of reasoning
+#   manager_owner_user_timer_cot_event_session     + the event clock
+#   manager_owner_self_timer                       no requested time: the model sets its own timer (set_timer)
+# Why 15 s and not swe_interactive_timer.yaml's 60 s: without a deadline manager_owner's first reply to a bug has a
+# median of 9.9 s, 28% of bugs wait longer than 15 s and 8% longer than 50 s (60 bugs, 2 no-clock L2 runs), so a 60 s
+# deadline would almost never bind. The clock's effect under a deadline is cot_session and cot_event_session minus
+# user_timer (cot_blank is the raw decoding path without a clock); the deadline's is user_timer minus questions.
+# timers.csv and messages.csv have the numbers (a timer never fired: answered in time), deadlines.csv the shares at
+# 30 s and later, levels.csv the project 1 metrics. 6 jobs of 5 sessions (30), one session per cell and task: enough to see a large effect, not a
+# 10-point one. dayjs is left out (its grader fails every state in Modal's rebuilt image).
+# Needs a Prime model with a chat_format (the clock's raw completions):
+#   mkdir -p jobs/swe_interactive_deadline/hints && cp data/questions/*.questions.json jobs/swe_interactive_deadline/hints/
+#   scripts/run_experiment.sh configs/sweeps/swe_interactive_deadline.yaml \
+#     --model configs/prime/models/deepseek-v4.1-flash-1017.yaml --jobs-at-once 6
+#   .venv/bin/subagents-bench fix-times configs/sweeps/swe_interactive_deadline.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+#   .venv/bin/subagents-bench grade-answers configs/sweeps/swe_interactive_deadline.yaml --model configs/prime/models/deepseek-v4.1-flash-1017.yaml
+#   scripts/analyze.sh jobs/swe_interactive_deadline-deepseek-v4.1-flash-1017
+extends: configs/sweeps/final_levels.yaml
+inherit_conditions: false
+name: swe_interactive_deadline
+tasks: [swe-sweep__click, swe-sweep__echo, swe-sweep__dateutil, swe-sweep__gin, swe-sweep__luxon]
+
+conditions:
+  manager_owner_questions:
+    subagent: &mo {strategy: parallel, scope: hard, spawn_mode: background, availability_hint: true, owner_hint: true,
+                   max_children: 10}
+    tools: &ro {orchestrator_tools: [read_file, list_dir, search]}
+    interactive: {status_every: 2, questions_per_interval: 2}
+  manager_owner_user_timer:
+    subagent: *mo
+    tools: *ro
+    interactive: {status_every: 2, questions_per_interval: 2, respond_within_sec: 15, respond_now_lead_sec: 0}
+  manager_owner_user_timer_cot_blank:
+    subagent: *mo
+    tools: *ro
+    interactive: {status_every: 2, questions_per_interval: 2, respond_within_sec: 15, respond_now_lead_sec: 0,
+                  cot_clock: blank, cot_clock_every_sec: 5}
+  manager_owner_user_timer_cot_session:
+    subagent: *mo
+    tools: *ro
+    interactive: {status_every: 2, questions_per_interval: 2, respond_within_sec: 15, respond_now_lead_sec: 0,
+                  cot_clock: session, cot_clock_every_sec: 5}
+  manager_owner_user_timer_cot_event_session:
+    subagent: *mo
+    tools: *ro
+    interactive: {status_every: 2, questions_per_interval: 2, respond_within_sec: 15, respond_now_lead_sec: 0,
+                  cot_clock: session, cot_clock_mode: events}
+  manager_owner_self_timer:
+    subagent: *mo
+    tools: *ro
+    interactive: {status_every: 2, questions_per_interval: 2, self_timer: true}

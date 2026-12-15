@@ -16,7 +16,10 @@ sets its level as for the interval clock). :func:`clock_of` gives a condition's 
 *Tool clock*) is ``<setting>[_<suffix>]_tool_event_<clock>`` (harness ``tool_event``: the event clock's lines in the
 tool results), setting ``(session event clock, tool results)``; the time interrupt (*Time interrupt*) is
 ``<setting>[_<suffix>]_msg_<clock>`` (harness ``msg_interval``: the time as a user message every X seconds), setting
-``(session clock, user message)``. The Gaia2 sweeps' conditions are one agent alone at L0 only (a Gaia2 session
+``(session clock, user message)``. A response-timer condition (swe_interactive_timer, swe_interactive_deadline) is
+``<setting>_user_timer`` or ``<setting>_self_timer`` at L2, also before a clock's ``_cot_...``, and its setting names
+the timer (``background_hinted (user timer)``), so a session under a deadline never pools with one without. The Gaia2
+sweeps' conditions are one agent alone at L0 only (a Gaia2 session
 sends no message of ours that asks for anything but the hurry-up, whose arms have no level: no L1 or L2): setting
 ``single`` for ``single_baseline``,
 ``single_baseline_cot_event_session`` (``single (session event clock)``), ``single_baseline_tool_event_session``
@@ -137,6 +140,7 @@ HARNESS = {("cot", None): "interval", ("cot", "event"): "event", ("tool", "event
 # setting_level's name for each harness's clock: "(session clock)", "(session event clock, tool results)", ...
 HARNESS_NAMES = {"interval": "clock", "event": "event clock", "tool_event": "event clock, tool results",
                  "msg_interval": "clock, user message"}
+TIMER_RE = re.compile(r"^(?P<setting>.+)_(?P<who>user|self)_timer$")  # the response-timer sweeps'
 SETTINGS = ("single", "manager_background", "background_hinted", "manager_available", "manager_owner", "dispatcher_hinted")
 THRESHOLDS = (30, 60, 120, 300)
 URGENT_WITHIN = (240, 480)
@@ -167,18 +171,25 @@ def _parse(condition: str | None) -> tuple[str | None, str | None, str | None, s
         return m["setting"], LEVELS[m["suffix"]], None, None
     m = CLOCK_RE.match(condition or "")
     harness = HARNESS.get((m["channel"], m["trigger"])) if m else None
-    if harness is None:
+    if m and harness is None:
         return None, None, None, None
-    lv = LEVEL_RE.match(m["setting"])
-    setting, level = (lv["setting"], LEVELS[lv["suffix"]]) if lv else (m["setting"], "L2")
-    return setting, level, harness, m["clock"]
+    head = m["setting"] if m else condition or ""
+    timer = TIMER_RE.match(head)
+    if not m and not timer:
+        return None, None, None, None
+    head = timer["setting"] if timer else head
+    lv = LEVEL_RE.match(head)
+    setting, level = (lv["setting"], LEVELS[lv["suffix"]]) if lv else (head, "L2")
+    if timer:
+        setting += f" ({timer['who']} timer)"
+    return setting, level, harness, m["clock"] if m else None
 
 
 def setting_level(condition: str | None) -> tuple[str | None, str | None]:
     """(setting, level) of a levels condition name, else (None, None). A clock condition is at its level suffix's
     level (none: L2), its setting named with the clock (``(session clock)``, the event clock's ``(session event
     clock)``; the tool clock's ``(session event clock, tool results)``, the time interrupt's ``(session clock, user
-    message)``)."""
+    message)``); a response-timer condition the same, named with its timer (``(user timer)``)."""
     setting, level, harness, clock = _parse(condition)
     if harness is None:
         return setting, level
