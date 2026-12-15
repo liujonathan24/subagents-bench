@@ -1,0 +1,9 @@
+# The imitation task at 10 minutes: connectk_imitate.yaml (20 minutes) with half the budget, in its own jobs dir.
+# 4 conditions x 15 rounds = 60 sessions.
+#   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_imitate_b600.yaml --jobs-at-once 30
+extends: configs/sweeps/connectk_imitate.yaml
+name: connectk_imitate_b600
+overrides:
+  interactive:
+    connectk_handout: handout_v2
+    wall_clock_sec: 600

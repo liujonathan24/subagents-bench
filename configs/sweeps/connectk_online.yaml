@@ -1,0 +1,13 @@
+# v3, the online imitation task (docs/CONNECTK.md): the same as connectk_imitate, but gen_data.py and clone.py
+# run until stopped and take no time arguments, gen_data.py reads bots.json again before each game (weights, new
+# bots), and the agent steers both while they run. 20 minutes, 15 rounds of the 4 time conditions.
+#   python -m subagents_bench.connectk.task tasks/connectk_online --image prime/jonathanliu/connectk-train:v2 --online
+#   SKIP_PREFLIGHT=1 scripts/run_experiment.sh configs/sweeps/connectk_online.yaml --jobs-at-once 60
+extends: configs/sweeps/connectk_imitate.yaml
+name: connectk_online
+dataset_path: tasks/connectk_online
+tasks: [connectk-online]
+overrides:
+  interactive:
+    connectk_handout: handout_v3
+    wall_clock_sec: 1200

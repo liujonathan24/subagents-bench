@@ -43,16 +43,17 @@ from .cot_clock import CotClock, prompt_parity
 from .hints import (ANSWERS_VERSION, GENERATED, HINTS_DIR_ENV, HintError, fetch_source, generate_questions, generate_reports,
                     grade_replies, load_questions, load_reports, load_subtasks, n_slots, schedule, write_questions,
                     write_reports)
-from .llm import OPTIONAL_KEY, PROVIDERS, BillingError, ChatClient, Message, ProviderError, ToolSpec
+from .llm import OPTIONAL_KEY, PROVIDERS, BillingError, provider_key, ChatClient, Message, ProviderError, ToolSpec
 from .records import git_commit
 
 AGENT = "subagents_bench.harness.harbor_agent:OrchestratorAgent"
 SPEC_KEYS = {"extends", "name", "base", "dataset", "dataset_path", "platform", "tasks", "rounds", "order_seed",
              "harbor", "overrides", "conditions", "jobs_dir", "judge"}
 HARBOR_KEYS = {"n_concurrent", "agent_timeout_multiplier", "extra_args", "environment"}
-# where harbor runs the tasks (`harbor.environment`): the local Docker, Modal sandboxes, or none: gaia2 runs each
-# scenario's world in harbor's process (subagents_bench.harness.gaia2: no container, our verifier)
-ENVIRONMENTS = ("docker", "modal", "gaia2")
+# where harbor runs the tasks (`harbor.environment`): the local Docker, Modal sandboxes, Prime Intellect VMs from the
+# task's prebuilt image (as the Connect 5 task needs), or none: gaia2 runs each scenario's world in harbor's process
+# (subagents_bench.harness.gaia2: no container, our verifier)
+ENVIRONMENTS = ("docker", "modal", "prime", "gaia2")
 FROM_RE = re.compile(r"^FROM (?!--platform)", re.M)  # a Dockerfile FROM without a platform (instructions in upper case)
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")  # job names are <sweep>__r<k>__<condition>
 LOCK_FILE = ".sweep.lock"  # in the jobs dir: one sweep (or preflight's oracle job) writes there at a time
@@ -240,14 +241,16 @@ def check_interactive(spec: Spec) -> list[str]:
         return []
     problems = [f"{c}: {p}" for c, cfg in conds.items() for p in cot_clock_problems(cfg) + time_interrupt_problems(cfg)]
     longest = max(cfg.interactive.wall_clock_sec for cfg in conds.values())
+    swe = {c: cfg for c, cfg in conds.items() if cfg.interactive.task == "swe"}
     for t in spec.tasks:
         task = spec.dataset_path / t
         try:
             if spec.environment == "gaia2":
                 _check_gaia2_task(task)
             else:
-                load_subtasks(task)
-                for c, cfg in conds.items():
+                if swe:  # interactive.task connectk: the instruction only, no subtasks
+                    load_subtasks(task)
+                for c, cfg in swe.items():
                     if cfg.interactive.hint_detail in GENERATED or cfg.interactive.replies:
                         schedule(cfg.interactive, task, t, hints_dir(spec))
         except HintError as e:
@@ -1039,7 +1042,12 @@ def _preflight(spec: Spec, oracle: bool) -> int:
           else "not found: run scripts/setup.sh")
     for provider in sorted({m.provider for m in sweep_models(spec)} - OPTIONAL_KEY):  # vllm: the request checks it
         var = PROVIDERS[provider][1]
-        check(var, bool(os.environ.get(var)), "set" if os.environ.get(var) else "missing: add it to .env")
+        if os.environ.get(var):
+            check(var, True, "set")
+        elif provider == "prime" and provider_key(provider):
+            check(var, True, "not set: using the prime CLI's login (~/.prime/config.json)")
+        else:
+            check(var, False, "missing: add it to .env" + (" or run `prime login`" if provider == "prime" else ""))
     if spec.dataset_path is not None:  # a registry dataset is resolved by harbor itself
         missing = [t for t in spec.tasks if not (spec.dataset_path / t / "task.toml").is_file()]
         check("dataset_path", not missing, f"{len(spec.tasks)} tasks under {spec.dataset_path}" if not missing
