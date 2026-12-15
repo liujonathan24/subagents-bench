@@ -33,6 +33,8 @@ from .panel import GIVEN
 
 NAME = "connectk-train"
 NAME_IMITATION = "connectk-imitate"
+NAME_OPEN = "connectk-open"  # any method: PPO and the online imitation tools (handout_open), own model.py
+NAME_ONLINE = "connectk-online"  # v3: the imitation task with online steering (handout_v3), no time in the tools
 HERE = Path(__file__).resolve().parent
 HANDOUT_BOTS = ("random", *GIVEN, "balanced")  # balanced: connectk's `check` plays it
 CPUS, MEMORY_MB, STORAGE_MB = 4, 8192, 10240
@@ -83,18 +85,20 @@ BOTS["connect5"] = {{n: s for n, s in BOTS["connect5"].items() if n in {names!r}
 IGNORE = shutil.ignore_patterns("_build", "__pycache__", "*.pyc", ".DS_Store")
 
 
-def write_task(out: Path, image: str, agent_timeout: float = 7200.0, imitation: bool = False) -> Path:
+def write_task(out: Path, image: str, agent_timeout: float = 7200.0, imitation: bool = False,
+               online: bool = False, open_task: bool = False) -> Path:
     ck = connectk_dir()
     if not (ck / "connectk" / "core.py").is_file():
         raise SystemExit(f"no connect-k checkout at {ck}: run scripts/get_connectk.sh")
-    task = out / (NAME_IMITATION if imitation else NAME)
+    handout = "handout_open" if open_task else "handout_v3" if online else "handout_v2" if imitation else "handout"
+    task = out / (NAME_OPEN if open_task else NAME_ONLINE if online else NAME_IMITATION if imitation else NAME)
     if task.exists():
         shutil.rmtree(task)
     env, tests = task / "environment", task / "tests"
     env.mkdir(parents=True)
     (task / "task.toml").write_text(TASK_TOML.format(agent_timeout=agent_timeout, image=image, cpus=CPUS,
                                                      memory_mb=MEMORY_MB, storage_mb=STORAGE_MB))
-    shutil.copy(HERE / ("handout_v2" if imitation else "handout") / "instruction.md", task / "instruction.md")
+    shutil.copy(HERE / handout / "instruction.md", task / "instruction.md")
 
     (env / "Dockerfile").write_text(DOCKERFILE)
     shutil.copytree(ck / "connectk", env / "connectk", ignore=IGNORE)
@@ -106,8 +110,8 @@ def write_task(out: Path, image: str, agent_timeout: float = 7200.0, imitation: 
     shutil.copy(HERE / "handout" / "submit", env / "submit")
 
     shutil.copytree(HERE / "grader", tests, ignore=IGNORE)
-    if imitation:  # the grader's own network: only the submitted weights and make_net arguments count
-        shutil.copy(HERE / "handout_v2" / "model.py", tests / "model.py")
+    if imitation or online:  # the grader's own network: only the submitted weights and make_net arguments count
+        shutil.copy(HERE / handout / "model.py", tests / "model.py")
     shutil.copytree(ck / "connectk", tests / "ck" / "connectk", ignore=IGNORE)
     (tests / "ck" / "organizer").mkdir(parents=True)
     for f in ("__init__.py", "heldout.py", "strong.c"):
@@ -127,8 +131,10 @@ def main() -> None:
     ap.add_argument("out", type=Path, help="the dataset dir (a sweep's dataset_path)")
     ap.add_argument("--image", required=True, help="the task image, as `prime images push` names it")
     ap.add_argument("--imitation", action="store_true", help="the imitation task (handout_v2)")
+    ap.add_argument("--online", action="store_true", help="the online imitation task (handout_v3)")
+    ap.add_argument("--open", action="store_true", help="the open task, any method (handout_open)")
     args = ap.parse_args()
-    print(write_task(args.out, args.image, imitation=args.imitation))
+    print(write_task(args.out, args.image, imitation=args.imitation, online=args.online, open_task=args.open))
 
 
 if __name__ == "__main__":

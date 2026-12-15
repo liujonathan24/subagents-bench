@@ -1,0 +1,5 @@
+{
+  "threats": {"attack": [0, 1, 4, 16, 64, 256], "depth": 60, "max_nodes": 1000, "vcf": 10},
+  "planner": {"attack": [0, 1, 4, 16, 64, 256], "defense": [0, 1.2, 4.8, 19.2, 76.8, 0], "lookahead": 0.8},
+  "sloppy": {"epsilon": 0.3, "p_block": 0.5, "temperature": 1.0, "keep": false}
+}

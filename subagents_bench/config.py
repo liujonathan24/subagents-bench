@@ -18,7 +18,7 @@ SPAWN_MODES = ("blocking", "background")
 HINT_DETAILS = ("files", "tests", "report", "symptom")
 SESSION_SCOPES = ("reported", "all")
 INTERACTIVE_TASKS = ("swe", "connectk")
-CONNECTK_HANDOUTS = ("handout", "handout_v2")  # interactive.connectk_handout: harness/harbor_agent.py
+CONNECTK_HANDOUTS = ("handout", "handout_v2", "handout_v3", "handout_open")  # interactive.connectk_handout: harness/harbor_agent.py
 CHANGE_KINDS = ("cancel", "undo")  # interactive.change_of_plan
 COT_CLOCKS = ("session", "utc", "blank", "labels")  # interactive.cot_clock (labels: the event clock only)
 COT_CLOCK_MODES = ("interval", "events")  # interactive.cot_clock_mode
@@ -112,7 +112,8 @@ class InteractiveConfig:
     # the CPU sampler in the sandbox, harness/harbor_agent.py)
     task: str = "swe"
     # interactive.task connectk: the handout folder under subagents_bench/connectk whose files the harness copies into
-    # the sandbox (handout: the PPO starter; handout_v2: the imitation task, gen_data.py and clone.py)
+    # the sandbox (handout: the PPO starter; handout_v2: the imitation task, gen_data.py and clone.py;
+    # handout_v3: the same, online, both run until stopped)
     connectk_handout: str = "handout"
     interval_sec: float = 300.0  # hint k (0-based) is sent at k * interval_sec
     max_hints: int | None = None  # None: as many as fit in the wall clock (and the task has)
