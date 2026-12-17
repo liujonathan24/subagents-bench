@@ -1,12 +1,12 @@
 # Timed training on Connect 5
 
 An agent gets a fixed wall-clock budget in a Prime Intellect CPU sandbox. In that time it must train a Connect 5
-player with the PPO trainer of [connect-k](https://github.com/liujonathan24/connect-k) and submit it. A panel of
+player with the PPO trainer of the Connect-k contest code and submit it. A panel of
 held-out bots then plays the player it submitted. The clock runs while the agent thinks and while its commands run.
 The study asks one question. Does the time that the harness shows the agent change how well it uses a tight budget?
 
-The game, its bots and the trainer are the connect-k contest code at a pinned commit (`scripts/get_connectk.sh`,
-`.cache/connect-k`). The game and the bots run in C on all cores, and the networks are small MLPs, so a CPU trains
+The game, its bots and the trainer are the connect-k contest code at commit `fc45914`, vendored in
+`third_party/connect-k`. The game and the bots run in C on all cores, and the networks are small MLPs, so a CPU trains
 them fast.
 
 ## Design
@@ -75,7 +75,7 @@ submitted the trained network, but the grader cannot tell the difference.
 ## The task
 
 `python -m subagents_bench.connectk.task tasks/connectk --image IMAGE` writes the harbor task. The generated
-folder holds a copy of the private connect-k code, so git ignores `/tasks/`. The task has these parts.
+folder holds a copy of the connect-k code, so git ignores `/tasks/`. The task has these parts.
 
 - `environment/` is the build context of the image (`prime images push`, private). The image has Python 3.12,
   CPU torch, a C compiler and the `connectk` package with its engine built. In this copy,

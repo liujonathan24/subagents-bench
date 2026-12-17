@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# Fetch the Connect-k game, its bots and its trainer at a pinned commit.
+# MAINTAINERS ONLY. Copy the Connect-k files that subagents-bench uses into third_party/connect-k again, from the
+# private source repository at a pinned commit. Nobody needs this to run the study: the files are already vendored.
 #
-#   scripts/get_connectk.sh [DIR]
+#   CONNECTK_COMMIT=fc45914 scripts/get_connectk.sh
 #
-# Clones liujonathan24/connect-k (private: needs `gh auth login` or git credentials) into DIR
-# (default: .cache/connect-k) and checks out CONNECTK_COMMIT. The handout is connectk/; organizer/
-# holds the held-out bots (strong.c, heldout.py), which only the grader and the calibration use.
+# Needs read access to liujonathan24/connect-k (`gh auth login` or git credentials).
 set -euo pipefail
 
 CONNECTK_COMMIT="${CONNECTK_COMMIT:-fc45914}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIR="${1:-$ROOT/.cache/connect-k}"
+DEST="$ROOT/third_party/connect-k"
+FILES=(connectk organizer/__init__.py organizer/heldout.py organizer/strong.c)
 
-if [ ! -d "$DIR/.git" ]; then
-  git clone --quiet https://github.com/liujonathan24/connect-k.git "$DIR"
-fi
-git -C "$DIR" fetch --quiet origin
-git -C "$DIR" checkout --quiet "$CONNECTK_COMMIT"
-echo "connect-k at $(git -C "$DIR" rev-parse --short HEAD) in $DIR"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+git clone --quiet https://github.com/liujonathan24/connect-k.git "$TMP/src"
+git -C "$TMP/src" checkout --quiet "$CONNECTK_COMMIT"
+rm -rf "$DEST/connectk" "$DEST/organizer"
+git -C "$TMP/src" archive "$CONNECTK_COMMIT" "${FILES[@]}" | tar -x -C "$DEST"
+echo "third_party/connect-k now holds connect-k at $(git -C "$TMP/src" rev-parse --short HEAD); update its README if the commit changed"

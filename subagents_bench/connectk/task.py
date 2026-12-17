@@ -89,7 +89,7 @@ def write_task(out: Path, image: str, agent_timeout: float = 7200.0, imitation: 
                online: bool = False, open_task: bool = False) -> Path:
     ck = connectk_dir()
     if not (ck / "connectk" / "core.py").is_file():
-        raise SystemExit(f"no connect-k checkout at {ck}: run scripts/get_connectk.sh")
+        raise SystemExit(f"no connect-k code at {ck}: set CONNECTK_DIR or restore third_party/connect-k")
     handout = "handout_open" if open_task else "handout_v3" if online else "handout_v2" if imitation else "handout"
     task = out / (NAME_OPEN if open_task else NAME_ONLINE if online else NAME_IMITATION if imitation else NAME)
     if task.exists():
